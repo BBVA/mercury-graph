@@ -342,12 +342,12 @@ def _empty_graph(logger = None, **settings):
 
 def _evidence(score, source_id = 'source|1'):
 	"""Returns an item of evidence with the given model score and a source score of 1."""
-	return EvidenceGraph.evidence(source_id, 1.0, score)
+	return EvidenceGraph.build_evidence(source_id, 1.0, score)
 
 
 def test_evidence_graph_builds_an_item_of_evidence():
 	"""An item of evidence has the id of its source, the score of the source and the score of the model."""
-	evidence = EvidenceGraph.evidence('source|1', 0.8, 0.6)
+	evidence = EvidenceGraph.build_evidence('source|1', 0.8, 0.6)
 
 	assert evidence == {'source_id': 'source|1', 'source_confidence_score': 0.8, 'model_confidence_score': 0.6}
 
@@ -453,6 +453,117 @@ def test_evidence_graph_keeps_the_top_k_evidence_and_merges_anyway():
 	assert node['aliases'] == ['Ana', 'Ana García']
 	assert node['description'] == 'Ana leads Helios since 2024.'
 	assert node['merges'] == 2
+
+
+def _graph_with_nodes(**settings):
+	"""Returns an empty EvidenceGraph with the given settings and two nodes, person|Ana and project|Helios."""
+	graph = _empty_graph(**settings)
+	graph.create_node('person|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+	graph.create_node('project|Helios', 'A project.', 'Helios', _evidence(1.0))
+	return graph
+
+
+def test_evidence_graph_creates_an_edge():
+	"""A new edge has its relation and its evidence, and its key is built from src, relation and dst."""
+	graph = _graph_with_nodes()
+	evidence = _evidence(0.7)
+
+	assert graph.create_edge('person|Ana', 'works_on', 'project|Helios', evidence)
+	assert graph._graph.networkx.edges['person|Ana', 'project|Helios', 'person|Ana -[works_on]-> project|Helios'] == {
+		'relation': 'works_on', 'evidence': [evidence]}
+
+
+def test_evidence_graph_creates_an_edge_for_every_relation_of_a_pair():
+	"""Two relations between the same nodes are two edges."""
+	graph = _graph_with_nodes()
+
+	assert graph.create_edge('person|Ana', 'works_on', 'project|Helios', _evidence(0.7))
+	assert graph.create_edge('person|Ana', 'works_on|leads', 'project|Helios', _evidence(0.7))
+	assert graph._graph.networkx.number_of_edges('person|Ana', 'project|Helios') == 2
+
+
+@pytest.mark.parametrize('src, dst', [('person|Pedro', 'project|Helios'), ('person|Ana', 'project|Apollo')])
+def test_evidence_graph_does_not_create_an_edge_without_its_ends(src, dst):
+	"""An edge whose src or dst is not in the graph is discarded, without any error."""
+	graph = _graph_with_nodes()
+
+	assert not graph.create_edge(src, 'works_on', dst, _evidence(0.7))
+	assert graph._graph.networkx.number_of_edges() == 0
+
+
+def test_evidence_graph_does_not_create_an_edge_below_its_threshold():
+	"""An edge is not created when the model score is below the create threshold."""
+	graph = _graph_with_nodes(create_threshold = 0.5)
+
+	assert not graph.create_edge('person|Ana', 'works_on', 'project|Helios', _evidence(0.4))
+	assert graph._graph.networkx.number_of_edges() == 0
+
+
+def test_evidence_graph_does_not_create_an_edge_that_exists():
+	"""Creating an edge with the src, relation and dst of an existing one is an error."""
+	graph = _graph_with_nodes()
+	graph.create_edge('person|Ana', 'works_on', 'project|Helios', _evidence(0.7))
+
+	with pytest.raises(ValueError, match = 'already exists'):
+		graph.create_edge('person|Ana', 'works_on', 'project|Helios', _evidence(0.9))
+
+
+def test_evidence_graph_merges_an_edge():
+	"""A merge appends the evidence to the edge."""
+	graph = _graph_with_nodes()
+	first = _evidence(0.7, 'source|1')
+	second = _evidence(0.8, 'source|2')
+	graph.create_edge('person|Ana', 'works_on', 'project|Helios', first)
+
+	assert graph.merge_edge('person|Ana', 'works_on', 'project|Helios', second)
+	assert graph._graph.networkx.edges['person|Ana', 'project|Helios', 'person|Ana -[works_on]-> project|Helios']['evidence'] == [
+		first, second]
+
+
+def test_evidence_graph_does_not_merge_an_edge_below_its_threshold():
+	"""Nothing changes in an edge when the model score is below the evidence threshold."""
+	graph = _graph_with_nodes(evidence_threshold = 0.5)
+	first = _evidence(0.7)
+	graph.create_edge('person|Ana', 'works_on', 'project|Helios', first)
+
+	assert not graph.merge_edge('person|Ana', 'works_on', 'project|Helios', _evidence(0.4))
+	assert graph._graph.networkx.edges['person|Ana', 'project|Helios', 'person|Ana -[works_on]-> project|Helios']['evidence'] == [first]
+
+
+def test_evidence_graph_does_not_merge_an_edge_that_does_not_exist():
+	"""Merging into an edge that is not in the graph is an error, also when the pair has an edge of another relation."""
+	graph = _graph_with_nodes()
+	graph.create_edge('person|Ana', 'works_on', 'project|Helios', _evidence(0.7))
+
+	with pytest.raises(ValueError, match = 'does not exist'):
+		graph.merge_edge('person|Ana', 'works_on|leads', 'project|Helios', _evidence(0.7))
+
+
+def test_evidence_graph_keeps_the_top_k_evidence_of_an_edge():
+	"""With a top K, an edge keeps only the K items of evidence with the highest score, in the order they were read."""
+	graph = _graph_with_nodes(evidence_top_k = 2)
+	middle = _evidence(0.5, 'source|1')
+	high = _evidence(0.9, 'source|2')
+	low = _evidence(0.1, 'source|3')
+	graph.create_edge('person|Ana', 'works_on', 'project|Helios', middle)
+	graph.merge_edge('person|Ana', 'works_on', 'project|Helios', high)
+
+	assert graph.merge_edge('person|Ana', 'works_on', 'project|Helios', low)
+	assert graph._graph.networkx.edges['person|Ana', 'project|Helios', 'person|Ana -[works_on]-> project|Helios']['evidence'] == [
+		middle, high]
+
+
+def test_evidence_graph_merges_an_edge_of_its_initial_graph(tmp_path):
+	"""An edge of the initial graph keeps the id of its file as its key and is found by its src, relation and dst."""
+	nodes = [{'id': 'person|student|Noah', 'description': 'A student.'}, {'id': 'project|Helios', 'description': 'A project.'}]
+	graph = _loaded_graph(tmp_path, nodes, [('person|student|Noah', 'project|Helios', 'works_on', 'noah_helios')])
+	evidence = _evidence(0.7)
+
+	assert graph.merge_edge('person|student|Noah', 'works_on', 'project|Helios', evidence)
+	assert graph._graph.networkx.edges['person|student|Noah', 'project|Helios', 'noah_helios']['evidence'] == [evidence]
+
+	with pytest.raises(ValueError, match = 'already exists'):
+		graph.create_edge('person|student|Noah', 'works_on', 'project|Helios', _evidence(0.9))
 
 
 # if __name__ == "__main__":

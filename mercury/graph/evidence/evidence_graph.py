@@ -296,10 +296,10 @@ class EvidenceGraph(Agentic):
 
 		self._create_threshold = self.conf.get('create_threshold', 0)
 		self._evidence_threshold = self.conf.get('evidence_threshold', 0)
-		self._evidence_top_k = self._top_k(evidence_top_k)
+		self._evidence_top_k = self._read_top_k(evidence_top_k)
 
 
-	def _top_k(self, value):
+	def _read_top_k(self, value):
 		""" Returns value, the "evidence_top_k" of the configuration, if it is None (no limit) or an integer of at least 1. Raises a
 		ValueError otherwise.
 		"""
@@ -429,7 +429,7 @@ class EvidenceGraph(Agentic):
 
 
 	@staticmethod
-	def evidence(source_id, source_confidence_score, model_confidence_score):
+	def build_evidence(source_id, source_confidence_score, model_confidence_score):
 		""" Returns one item of evidence: where a node or an edge was read and how much it is trusted.
 
 		Args:
@@ -459,7 +459,7 @@ class EvidenceGraph(Agentic):
 			id (str): the id of the node, `type|name`.
 			description (str): the description of the node.
 			mention (str): the text that mentions the node.
-			evidence (dict): the item of evidence (see `evidence()`).
+			evidence (dict): the item of evidence (see `build_evidence()`).
 
 		Returns:
 			(bool): True if the node was created, False if the score is below the threshold.
@@ -494,7 +494,7 @@ class EvidenceGraph(Agentic):
 			id (str): the id of the node, `type|name`.
 			description (str): the new description of the node.
 			mention (str): the text that mentions the node.
-			evidence (dict): the item of evidence (see `evidence()`).
+			evidence (dict): the item of evidence (see `build_evidence()`).
 
 		Returns:
 			(bool): True if the node was merged, False if the score is below the threshold.
@@ -524,6 +524,103 @@ class EvidenceGraph(Agentic):
 		return True
 
 
+	def create_edge(self, src, relation, dst, evidence):
+		""" Creates the edge (src, relation, dst) with its first evidence, unless one of its ends is not in the graph (e.g., a node that
+		was not created because of its score) or the model score of the evidence is below the "create_threshold" of the configuration.
+
+		An edge is identified by (src, relation, dst): its key in the graph is an id built from them (see `_build_edge_id()`), and its
+		relation is in its `relation` attribute, like the edges of the initial graph.
+
+		Args:
+			src (str): the id of the node the edge goes from.
+			relation (str): the id of the type of relationship in the ontology.
+			dst (str): the id of the node the edge goes to.
+			evidence (dict): the item of evidence (see `build_evidence()`).
+
+		Returns:
+			(bool): True if the edge was created, False if one of its ends is not in the graph or the score is below the threshold.
+
+		Raises:
+			ValueError: if the edge already exists.
+		"""
+
+		ntx = self._graph.networkx
+
+		ends_exist = src in ntx and dst in ntx
+
+		if not ends_exist:
+			return False
+
+		if self._find_edge_key(src, relation, dst) is not None:
+			raise ValueError('Edge "%s" cannot be created: it already exists.' % self._build_edge_id(src, relation, dst))
+
+		if evidence['model_confidence_score'] < self._create_threshold:
+			return False
+
+		key = self._build_edge_id(src, relation, dst)
+
+		ntx.add_edge(src, dst, key = key, relation = relation, evidence = [evidence])
+
+		return True
+
+
+	def merge_edge(self, src, relation, dst, evidence):
+		""" Appends the evidence to the existing edge (src, relation, dst), unless the model score of the evidence is below the
+		"evidence_threshold" of the configuration. With an "evidence_top_k", only the K items with the highest score are kept.
+
+		Args:
+			src (str): the id of the node the edge goes from.
+			relation (str): the id of the type of relationship in the ontology.
+			dst (str): the id of the node the edge goes to.
+			evidence (dict): the item of evidence (see `build_evidence()`).
+
+		Returns:
+			(bool): True if the edge was merged, False if the score is below the threshold.
+
+		Raises:
+			ValueError: if the edge does not exist.
+		"""
+
+		key = self._find_edge_key(src, relation, dst)
+
+		if key is None:
+			raise ValueError('Edge "%s" cannot be merged: it does not exist.' % self._build_edge_id(src, relation, dst))
+
+		if evidence['model_confidence_score'] < self._evidence_threshold:
+			return False
+
+		data = self._graph.networkx.edges[src, dst, key]
+
+		self._append_evidence_within_top_k(data['evidence'], evidence)
+
+		return True
+
+
+	def _find_edge_key(self, src, relation, dst):
+		""" Returns the key in the graph of the edge from src to dst with the given relation, or None if there is none. """
+
+		ntx = self._graph.networkx
+
+		if not ntx.has_edge(src, dst):
+			return None
+
+		for key, data in ntx[src][dst].items():
+			if data.get('relation', None) == relation:
+				return key
+
+		return None
+
+
+	def _build_edge_id(self, src, relation, dst):
+		""" Returns the id of the edge (src, relation, dst) built from them, e.g. 'person|Ana -[works_on]-> project|Helios'. It is the key
+		of the edges created by `create_edge()`.
+		"""
+
+		edge_id = '%s -[%s]-> %s' % (src, relation, dst)
+
+		return edge_id
+
+
 	def _append_evidence_within_top_k(self, items, evidence):
 		""" Appends evidence to the list items and, with an "evidence_top_k", keeps only the K items with the highest model score. The
 		new evidence itself is dropped if it is not among them.
@@ -541,11 +638,11 @@ class EvidenceGraph(Agentic):
 		"""
 
 		while len(items) > k:
-			least_confident = min(items, key = self._model_score)
+			least_confident = min(items, key = self._get_model_score)
 			items.remove(least_confident)
 
 
-	def _model_score(self, evidence):
+	def _get_model_score(self, evidence):
 		""" Returns the model score of an item of evidence. """
 
 		return evidence['model_confidence_score']
