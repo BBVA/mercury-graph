@@ -7,6 +7,7 @@ from mercury.graph.evidence.agentic import AgenticRunFailed
 
 from mercury.graph.evidence import AgenticGraph, EvidenceGraph
 from mercury.graph.evidence.agentic import AgenticRunInvalidRequest
+from mercury.graph.evidence.evidence_graph import NodeStatus
 
 
 class Downstream:
@@ -277,6 +278,59 @@ def test_evidence_graph_ignores_its_initial_graph_when_there_is_a_pickle(tmp_pat
 
 	assert graph.meta['state'] == graph.states.READY.value
 	assert graph._graph.networkx.number_of_nodes() == 0
+
+
+def _loaded_graph(directory, nodes, edges = None, persistence = None):
+	"""Returns an EvidenceGraph piloted until its graph is loaded, whose initial graph has the given node rows (dicts) and (src, dst,
+	relation, id) edges, if any."""
+	initial = {'initial_nodes': _csv(directory, 'initial_nodes', nodes)}
+	if edges is not None:
+		initial['initial_edges'] = _csv(directory, 'initial_edges', [{'src': s, 'dst': d, 'relation': r, 'id': i} for s, d, r, i in edges])
+	graph, _, _ = _connected_graph(schema = 'loaded', persistence = persistence, **initial)
+	graph.pilot(graph.states.READY.value, just_once = True)
+	return graph
+
+
+def test_evidence_graph_gives_its_initial_graph_the_attributes_of_nodes_and_edges(tmp_path):
+	"""Every node of the initial graph gets its name as alias, the editable status, no evidence and no merges; every edge, no
+	evidence."""
+	nodes = [{'id': 'person|student|Noah', 'description': 'A student.'}, {'id': 'project|Helios', 'description': 'A project.'}]
+	graph = _loaded_graph(tmp_path, nodes, [('person|student|Noah', 'project|Helios', 'works_on', 'noah_helios')])
+	ntx = graph._graph.networkx
+
+	assert graph.meta['state'] == graph.states.GRAPH_LOADED_OK.value
+	assert ntx.nodes['person|student|Noah'] == {'description': 'A student.', 'aliases': ['Noah'], 'status': NodeStatus.EDITABLE.value,
+												'evidence': [], 'merges': 0}
+	assert ntx.nodes['project|Helios']['aliases'] == ['Helios']
+	assert ntx.nodes['person|student|Noah']['evidence'] is not ntx.nodes['project|Helios']['evidence']
+	assert ntx.edges['person|student|Noah', 'project|Helios', 'noah_helios']['evidence'] == []
+
+
+def test_evidence_graph_keeps_the_status_of_its_initial_graph(tmp_path):
+	"""A status given in the initial graph is kept, and an empty cell gets the editable status."""
+	nodes = [{'id': 'person|teacher|Elena', 'description': 'A teacher.', 'status': NodeStatus.NON_EDITABLE.value},
+			 {'id': 'project|Helios', 'description': 'A project.', 'status': None}]
+	graph = _loaded_graph(tmp_path, nodes)
+	ntx = graph._graph.networkx
+
+	assert ntx.nodes['person|teacher|Elena']['status'] == NodeStatus.NON_EDITABLE.value
+	assert ntx.nodes['project|Helios']['status'] == NodeStatus.EDITABLE.value
+
+
+def test_evidence_graph_keeps_the_attributes_of_a_reloaded_graph(tmp_path):
+	"""The aliases, evidence and merges of a node are persisted in the pickle and reloaded as they were."""
+	path = tmp_path / 'graphs' / 'evidence.pkl'
+	graph = _loaded_graph(tmp_path, [{'id': 'project|Helios', 'description': 'A project.'}], persistence = path)
+	node = graph._graph.networkx.nodes['project|Helios']
+	node['aliases'].append('the project')
+	node['evidence'].append({'source_id': 'source|1', 'source_confidence_score': 1.0, 'model_confidence_score': 0.9})
+	node['merges'] = 1
+	expected = dict(node)
+	graph.close(True)
+
+	reloaded = _loaded_graph(tmp_path, [], persistence = path)
+
+	assert reloaded._graph.networkx.nodes['project|Helios'] == expected
 
 
 # if __name__ == "__main__":

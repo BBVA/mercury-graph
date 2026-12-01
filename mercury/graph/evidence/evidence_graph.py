@@ -1,11 +1,22 @@
 import os, pickle
 
+from enum import Enum
+
 from .agentic import Agentic, AgenticRunInvalidRequest, AgenticRunFailed
 from .source import Source
 from .agentic_graph import AgenticGraph, GraphState, MultiGraph
 from .formalizer import Formalizer
 from .crawl import Crawl
 from .agent import Agent
+
+
+class NodeStatus(Enum):
+	""" The `NodeStatus` is an enumeration of the statuses of a node of an EvidenceGraph. A node stores the value of its status (a
+	string) in its `status` attribute.
+	"""
+
+	EDITABLE = 'editable'			# Reading text can update the description of the node.
+	NON_EDITABLE = 'non_editable'	# The description of the node is never updated (e.g., it was written by hand).
 
 
 class EvidenceGraph(Agentic):
@@ -277,10 +288,51 @@ class EvidenceGraph(Agentic):
 		there is none. It is only used when there is no persisted graph.
 		"""
 
-		self._from_initial_graph = self.conf.get('initial_nodes', None) is not None
-
+		nodes = self.conf.get('initial_nodes', None)
+		edges = self.conf.get('initial_edges', None)
 		file_format = self.conf.get('file_format', None)
-		return AgenticGraph.graph_from_files(self.conf.get('initial_nodes', None), self.conf.get('initial_edges', None), file_format)
+
+		self._from_initial_graph = nodes is not None
+
+		graph = AgenticGraph.graph_from_files(nodes, edges, file_format)
+
+		self._add_node_attributes(graph.networkx)
+		self._add_edge_attributes(graph.networkx)
+
+		return graph
+
+
+	def _add_node_attributes(self, ntx):
+		""" Gives every node of ntx the attributes of a node of an EvidenceGraph that it does not have: its name as its only alias, the
+		editable status, no evidence and no merges.
+		"""
+
+		for id, data in ntx.nodes(data = True):
+			name = id.split('|')[-1]
+
+			self._set_if_missing(data, 'aliases', [name])
+			self._set_if_missing(data, 'status', NodeStatus.EDITABLE.value)
+			self._set_if_missing(data, 'evidence', [])
+			self._set_if_missing(data, 'merges', 0)
+
+
+	def _add_edge_attributes(self, ntx):
+		""" Gives every edge of ntx an empty list of evidence, unless it has one. """
+
+		for _, _, data in ntx.edges(data = True):
+			self._set_if_missing(data, 'evidence', [])
+
+
+	def _set_if_missing(self, data, key, value):
+		""" Sets data[key] to value if the key is not in data or its value is missing: None or NaN (an empty cell of a .csv file). """
+
+		current = data.get(key, None)
+
+		is_nan = isinstance(current, float) and current != current
+		missing = current is None or is_nan
+
+		if missing:
+			data[key] = value
 
 
 	def _initial_graph_is_valid(self):
@@ -332,10 +384,13 @@ class EvidenceGraph(Agentic):
 		# TODO: This is just a dummy to check the Crawl functionality. It only checks types and does nothing.
 
 		try:
-			id	 = args['id']
-			text = args['text']
+			id = args['id']
+			has_text = 'text' in args
 
 		except Exception:
+			raise AgenticRunFailed
+
+		if not has_text:
 			raise AgenticRunFailed
 
 		return 'Test at %s was read.' % id
