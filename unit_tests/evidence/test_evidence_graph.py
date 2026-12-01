@@ -333,5 +333,127 @@ def test_evidence_graph_keeps_the_attributes_of_a_reloaded_graph(tmp_path):
 	assert reloaded._graph.networkx.nodes['project|Helios'] == expected
 
 
+def _empty_graph(logger = None, **settings):
+	"""Returns an EvidenceGraph with the given settings, piloted until its graph (empty) is loaded."""
+	graph = EvidenceGraph(schema = 'nodes', extra_args = settings, logger = logger)
+	graph.pilot(graph.states.READY.value, just_once = True)
+	return graph
+
+
+def _evidence(score, source_id = 'source|1'):
+	"""Returns an item of evidence with the given model score and a source score of 1."""
+	return EvidenceGraph.evidence(source_id, 1.0, score)
+
+
+def test_evidence_graph_builds_an_item_of_evidence():
+	"""An item of evidence has the id of its source, the score of the source and the score of the model."""
+	evidence = EvidenceGraph.evidence('source|1', 0.8, 0.6)
+
+	assert evidence == {'source_id': 'source|1', 'source_confidence_score': 0.8, 'model_confidence_score': 0.6}
+
+
+def test_evidence_graph_reads_its_default_settings():
+	"""Without settings, every node and every evidence is stored and there is no limit of evidence."""
+	graph = _empty_graph()
+
+	assert graph.meta['state'] == graph.states.GRAPH_LOADED_OK.value
+	assert graph._create_threshold == 0
+	assert graph._evidence_threshold == 0
+	assert graph._evidence_top_k is None
+
+
+@pytest.mark.parametrize('value', [0, -1, 2.5, '10', True])
+def test_evidence_graph_stops_on_an_invalid_top_k(value):
+	"""An invalid top K of the evidence is logged and stops the EvidenceGraph in an error state, instead of falling back to no limit."""
+	logger = []
+	graph = _empty_graph(logger = logger, evidence_top_k = value)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'evidence_top_k' in logger[-1]['error']
+
+
+def test_evidence_graph_creates_a_node():
+	"""A new node gets its description, the mention as alias, the editable status, its evidence and no merges."""
+	graph = _empty_graph()
+	evidence = _evidence(0.7)
+
+	assert graph.create_node('person|Ana', 'Ana leads Helios.', 'Ana', evidence)
+	assert graph._graph.networkx.nodes['person|Ana'] == {'description': 'Ana leads Helios.', 'aliases': ['Ana'],
+														 'status': NodeStatus.EDITABLE.value, 'evidence': [evidence], 'merges': 0}
+
+
+@pytest.mark.parametrize('threshold, score', [(0.5, 0.4), (1.1, 1.0)])
+def test_evidence_graph_does_not_create_a_node_below_its_threshold(threshold, score):
+	"""A node is not created when the model score is below the create threshold; a threshold above 1 never creates one."""
+	graph = _empty_graph(create_threshold = threshold)
+
+	assert not graph.create_node('person|Ana', 'Ana leads Helios.', 'Ana', _evidence(score))
+	assert 'person|Ana' not in graph._graph.networkx
+
+
+def test_evidence_graph_does_not_create_a_node_that_exists():
+	"""Creating a node whose id is already in the graph is an error."""
+	graph = _empty_graph()
+	graph.create_node('person|Ana', 'Ana leads Helios.', 'Ana', _evidence(0.7))
+
+	with pytest.raises(ValueError, match = 'already exists'):
+		graph.create_node('person|Ana', 'Another Ana.', 'Ana', _evidence(0.9))
+
+
+def test_evidence_graph_merges_a_node():
+	"""A merge appends the evidence, adds a new alias once, sets the description and counts the merge."""
+	graph = _empty_graph()
+	first = _evidence(0.7, 'source|1')
+	second = _evidence(0.8, 'source|2')
+	third = _evidence(0.9, 'source|3')
+	graph.create_node('person|Ana', 'Ana leads Helios.', 'Ana', first)
+
+	assert graph.merge_node('person|Ana', 'Ana leads Helios since 2024.', 'Ana García', second)
+	assert graph.merge_node('person|Ana', 'Ana leads Helios since 2024.', 'Ana García', third)
+
+	node = graph._graph.networkx.nodes['person|Ana']
+	assert node['evidence'] == [first, second, third]
+	assert node['aliases'] == ['Ana', 'Ana García']
+	assert node['description'] == 'Ana leads Helios since 2024.'
+	assert node['merges'] == 2
+
+
+def test_evidence_graph_does_not_merge_below_its_threshold():
+	"""Nothing changes in a node when the model score is below the evidence threshold."""
+	graph = _empty_graph(evidence_threshold = 0.5)
+	graph.create_node('person|Ana', 'Ana leads Helios.', 'Ana', _evidence(0.7))
+	before = dict(graph._graph.networkx.nodes['person|Ana'])
+
+	assert not graph.merge_node('person|Ana', 'Another description.', 'Ana García', _evidence(0.4))
+	assert graph._graph.networkx.nodes['person|Ana'] == before
+
+
+def test_evidence_graph_does_not_merge_a_node_that_does_not_exist():
+	"""Merging into a node that is not in the graph is an error."""
+	graph = _empty_graph()
+
+	with pytest.raises(ValueError, match = 'does not exist'):
+		graph.merge_node('person|Ana', 'Ana leads Helios.', 'Ana', _evidence(0.7))
+
+
+def test_evidence_graph_keeps_the_top_k_evidence_and_merges_anyway():
+	"""With a top K, only the K items of evidence with the highest score are kept, in the order they were read, but a merge whose
+	evidence is dropped still adds its alias, sets the description and counts."""
+	graph = _empty_graph(evidence_top_k = 2)
+	middle = _evidence(0.5, 'source|1')
+	high = _evidence(0.9, 'source|2')
+	low = _evidence(0.1, 'source|3')
+	graph.create_node('person|Ana', 'Ana leads Helios.', 'Ana', middle)
+	graph.merge_node('person|Ana', 'Ana leads Helios.', 'Ana', high)
+
+	assert graph.merge_node('person|Ana', 'Ana leads Helios since 2024.', 'Ana García', low)
+
+	node = graph._graph.networkx.nodes['person|Ana']
+	assert node['evidence'] == [middle, high]
+	assert node['aliases'] == ['Ana', 'Ana García']
+	assert node['description'] == 'Ana leads Helios since 2024.'
+	assert node['merges'] == 2
+
+
 # if __name__ == "__main__":
 # 	pytest.main([__file__])

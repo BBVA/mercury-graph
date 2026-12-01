@@ -164,6 +164,10 @@ class EvidenceGraph(Agentic):
 
 		self._from_initial_graph = False
 
+		self._create_threshold = None		# Read from the configuration when piloted.
+		self._evidence_threshold = None
+		self._evidence_top_k = None
+
 		self._formalizer = None
 
 		self._ontology = None
@@ -241,6 +245,8 @@ class EvidenceGraph(Agentic):
 		while self._meta_['state'] < intent:
 			if self._meta_['state'] == self.states.INITIAL.value:
 				try:
+					self._read_settings()
+
 					self._from_initial_graph = False
 					self._fname = self.conf.get('persistence', None)
 					if self._fname is None:
@@ -281,6 +287,32 @@ class EvidenceGraph(Agentic):
 					self._meta_['state'] = self.states.READY.value
 
 				break
+
+
+	def _read_settings(self):
+		""" Reads the thresholds and the top K of the evidence from the configuration. Raises a ValueError if the top K is not valid. """
+
+		evidence_top_k = self.conf.get('evidence_top_k', None)
+
+		self._create_threshold = self.conf.get('create_threshold', 0)
+		self._evidence_threshold = self.conf.get('evidence_threshold', 0)
+		self._evidence_top_k = self._top_k(evidence_top_k)
+
+
+	def _top_k(self, value):
+		""" Returns value, the "evidence_top_k" of the configuration, if it is None (no limit) or an integer of at least 1. Raises a
+		ValueError otherwise.
+		"""
+
+		if value is None:
+			return None
+
+		is_integer = isinstance(value, int) and not isinstance(value, bool)
+
+		if not is_integer or value < 1:
+			raise ValueError('"evidence_top_k" must be an integer of at least 1, or null for no limit, not %r.' % (value,))
+
+		return value
 
 
 	def _graph_from_initial_files(self):
@@ -394,6 +426,129 @@ class EvidenceGraph(Agentic):
 			raise AgenticRunFailed
 
 		return 'Test at %s was read.' % id
+
+
+	@staticmethod
+	def evidence(source_id, source_confidence_score, model_confidence_score):
+		""" Returns one item of evidence: where a node or an edge was read and how much it is trusted.
+
+		Args:
+			source_id (str): the id of the paragraph of a Source where it was read.
+			source_confidence_score (float): how much the Source is trusted.
+			model_confidence_score (float): how sure the model was when it decided it. The thresholds and the top K of the evidence apply
+				to this score.
+
+		Returns:
+			(dict): the item of evidence.
+		"""
+
+		evidence = {
+			'source_id': source_id,
+			'source_confidence_score': source_confidence_score,
+			'model_confidence_score': model_confidence_score
+		}
+
+		return evidence
+
+
+	def create_node(self, id, description, mention, evidence):
+		""" Creates the node id, with its description, the mention as its only alias and its first evidence, unless the model score of
+		the evidence is below the "create_threshold" of the configuration. It calls no model: the description is already computed.
+
+		Args:
+			id (str): the id of the node, `type|name`.
+			description (str): the description of the node.
+			mention (str): the text that mentions the node.
+			evidence (dict): the item of evidence (see `evidence()`).
+
+		Returns:
+			(bool): True if the node was created, False if the score is below the threshold.
+
+		Raises:
+			ValueError: if the node already exists.
+		"""
+
+		ntx = self._graph.networkx
+
+		if id in ntx:
+			raise ValueError('Node "%s" cannot be created: it already exists.' % id)
+
+		if evidence['model_confidence_score'] < self._create_threshold:
+			return False
+
+		ntx.add_node(id, description = description, aliases = [mention], status = NodeStatus.EDITABLE.value, evidence = [evidence],
+					 merges = 0)
+
+		return True
+
+
+	def merge_node(self, id, description, mention, evidence):
+		""" Merges what a paragraph says about the existing node id: appends the evidence, adds the mention to the aliases if it is new,
+		sets the description and counts the merge. Nothing is done if the model score of the evidence is below the "evidence_threshold"
+		of the configuration. It calls no model: the description is already computed.
+
+		With an "evidence_top_k", the evidence itself may not be kept, if it is not among the K items with the highest score, but the
+		merge is done anyway: the top K limits what is kept as proof, not what is learnt.
+
+		Args:
+			id (str): the id of the node, `type|name`.
+			description (str): the new description of the node.
+			mention (str): the text that mentions the node.
+			evidence (dict): the item of evidence (see `evidence()`).
+
+		Returns:
+			(bool): True if the node was merged, False if the score is below the threshold.
+
+		Raises:
+			ValueError: if the node does not exist.
+		"""
+
+		ntx = self._graph.networkx
+
+		if id not in ntx:
+			raise ValueError('Node "%s" cannot be merged: it does not exist.' % id)
+
+		if evidence['model_confidence_score'] < self._evidence_threshold:
+			return False
+
+		data = ntx.nodes[id]
+
+		self._append_evidence_within_top_k(data['evidence'], evidence)		# The merge goes on even if this evidence is not kept.
+
+		if mention not in data['aliases']:
+			data['aliases'].append(mention)
+
+		data['description'] = description
+		data['merges'] += 1
+
+		return True
+
+
+	def _append_evidence_within_top_k(self, items, evidence):
+		""" Appends evidence to the list items and, with an "evidence_top_k", keeps only the K items with the highest model score. The
+		new evidence itself is dropped if it is not among them.
+		"""
+
+		items.append(evidence)
+
+		if self._evidence_top_k is not None:
+			self._remove_least_confident_evidence(items, self._evidence_top_k)
+
+
+	def _remove_least_confident_evidence(self, items, k):
+		""" Removes from the list items, one by one, the item of evidence with the lowest model score until only k are left. The items
+		left keep the order in which they were read.
+		"""
+
+		while len(items) > k:
+			least_confident = min(items, key = self._model_score)
+			items.remove(least_confident)
+
+
+	def _model_score(self, evidence):
+		""" Returns the model score of an item of evidence. """
+
+		return evidence['model_confidence_score']
 
 
 	def _connect_downstream(self):
