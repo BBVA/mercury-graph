@@ -566,5 +566,24 @@ def test_evidence_graph_merges_an_edge_of_its_initial_graph(tmp_path):
 		graph.create_edge('person|student|Noah', 'works_on', 'project|Helios', _evidence(0.9))
 
 
+def test_evidence_graph_persists_the_nodes_and_edges_it_creates_and_merges(tmp_path):
+	"""The nodes and edges created and merged, with their evidence, are saved in the pickle on close and reloaded as they were."""
+	path = tmp_path / 'graphs' / 'evidence.pkl'
+	graph = _empty_graph(persistence = {'path': str(path)})
+	graph.create_node('person|Ana', 'Ana leads Helios.', 'Ana', _evidence(0.7, 'source|1'))
+	graph.create_node('project|Helios', 'A project.', 'Helios', _evidence(0.8, 'source|1'))
+	graph.merge_node('person|Ana', 'Ana leads Helios since 2024.', 'Ana García', _evidence(0.9, 'source|2'))
+	graph.create_edge('person|Ana', 'works_on', 'project|Helios', _evidence(0.6, 'source|1'))
+	graph.merge_edge('person|Ana', 'works_on', 'project|Helios', _evidence(0.5, 'source|2'))
+	nodes = dict(graph._graph.networkx.nodes(data = True))
+	edges = list(graph._graph.networkx.edges(keys = True, data = True))
+	graph.close(True)
+
+	reloaded = _empty_graph(persistence = {'path': str(path)})
+
+	assert dict(reloaded._graph.networkx.nodes(data = True)) == nodes
+	assert list(reloaded._graph.networkx.edges(keys = True, data = True)) == edges
+
+
 # if __name__ == "__main__":
 # 	pytest.main([__file__])
