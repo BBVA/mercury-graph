@@ -119,6 +119,11 @@ person|student|Noah Kim     project|Helios Solar Car                    works_on
 The initial graph must match the ontology. This is where the hierarchy pays off: Noah Kim can lead a project because `works_on|leads`
 goes from `person`, and a student is a person.
 
+When it is loaded, every instance is given the attributes of a node of the EvidenceGraph that its file does not have: its name as its
+only alias (`aliases`), the `editable` status, no `evidence` and no `merges`. Every edge is given no `evidence`. An instance whose
+description was written by hand and must never be updated can come with a `status` column set to `non_editable`; an empty cell is
+`editable`. See [Nodes, edges and evidence](evidence.md#mercury.graph.evidence.EvidenceGraph) for what each attribute means.
+
 
 ## Configuration and persistence
 

@@ -71,6 +71,9 @@ class EvidenceGraph(Agentic):
 	logged, the EvidenceGraph stops in the `ERR_BUILDING` state and the graph is discarded, so that it is not persisted and is checked
 	again on the next start.
 
+	The nodes and edges of the initial graph are given the attributes of the EvidenceGraph (see below) that their files do not have. A
+	node can come with its own `status`, e.g., `non_editable` for a description written by hand.
+
 	## Extraction of candidate entities and relationships
 
 	Extraction of candidate entities is controlled via the `"id_nodes"` configuration key that must provide the name of an `Agentic` object
@@ -80,21 +83,37 @@ class EvidenceGraph(Agentic):
 	The `EvidenceGraph` provides a similar key `"id_edges"`, which must also expect a capability compatible with the corresponding capability
 	in the `Formalizer` that still requires research to provide a reliable implementation.
 
-	## Merging of entities and relationships inside the EvidenceGraph
+	## Nodes, edges and evidence
 
-	Those are two different problems that are currently handled by the same functionality in the Formalizer.
+	A node is identified by its id, `type|name`, and has these attributes:
 
-	It is currently managed as a text classification with definitions that are not yet fully formalized. Expect this to change.
+	- `description`: the text that tells it apart from other nodes of its type.
+	- `aliases`: the texts that have mentioned it.
+	- `status`: `editable` (by default) or `non_editable`, the values of `NodeStatus`. The description of a `non_editable` node is never
+	  updated.
+	- `evidence`: the list of items of evidence.
+	- `merges`: how many times a paragraph has been merged into it.
 
-	### Evidence weighting and contradiction handling
+	An edge is identified by its `src`, its `relation` (a type of relationship of the ontology) and its `dst`, and has no description:
+	only its `relation` and its `evidence`. Its key in the graph is the `id` of its file, for the initial graph, or an id built from
+	`src`, `relation` and `dst`, e.g., `person|Ana -[works_on]-> project|Helios`.
 
-	The EvidenceGraph must compute aggregated evidence weights for both entities and relationships. This is a function of
+	An item of evidence (see [`build_evidence()`][mercury.graph.evidence.EvidenceGraph.build_evidence]) tells where a node or an edge
+	was read and how much it is trusted: the `source_id` of the paragraph, the `source_confidence_score` of the Source and the
+	`model_confidence_score` of the model that decided it. Items are appended to a list and never aggregated.
 
-	- an authority score for each source
-	- a confidence score that the relationship or entity is correctly attributed to the given text.
-	- a confidence measure of the correct identification of the entities involved in the relationship.
+	Nodes and edges are stored by [`create_node()`][mercury.graph.evidence.EvidenceGraph.create_node],
+	[`merge_node()`][mercury.graph.evidence.EvidenceGraph.merge_node],
+	[`create_edge()`][mercury.graph.evidence.EvidenceGraph.create_edge] and
+	[`merge_edge()`][mercury.graph.evidence.EvidenceGraph.merge_edge]. They call no model: they store what they are given, with
+	three keys of the configuration:
 
-	aggregated over each chunk of evidence.
+	- `"create_threshold"` (0 by default): nodes and edges whose model score is below it are not created.
+	- `"evidence_threshold"` (0 by default): nothing is merged into a node or an edge when the model score is below it.
+	- `"evidence_top_k"` (no limit by default): only the K items of evidence with the highest model score are kept. It must be an
+	  integer of at least 1, or the EvidenceGraph stops in the `ERR_GRAPH_INIT` state.
+
+	A threshold above 1 disables its action, e.g., a `"create_threshold"` of 1.1 only adds evidence to the nodes it already has.
 
 	## Building the entire EvidenceGraph from Sources
 
@@ -135,7 +154,8 @@ class EvidenceGraph(Agentic):
 
 	## Known Limitations
 
-	- This class lacks the merging mechanism for both entities and relationships.
+	- Reading text does not create or merge nodes and edges yet: `read_text` is a placeholder that does not call the methods above.
+	- Two different entities with the same type and name have the same id: creating the second one is an error.
 	- The size of the EvidenceGraph is limited by the current implementation to a NetworkX multigraph that fits in memory.
 	- Some mechanism that allows distributing the computation of one large EvidenceGraph across multiple machines will be necessary.
 	- The full implementation of the Source crawling functionality requires the missing mechanisms.
