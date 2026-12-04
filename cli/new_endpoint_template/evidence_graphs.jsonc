@@ -29,6 +29,15 @@
 			// $path is a relative path (inside the endpoint) that will be resolved by the Endpoint at runtime and become "path".
 			"persistence" : {"type" : "pickle", "$path" : "graphs/e_graph.pickle"},
 
+			// How much the EvidenceGraph trusts the models that read the sources. Every node or edge read from a paragraph comes with an item
+			// of evidence whose model score is compared with these thresholds: below "create_threshold", a new node or edge is not created;
+			// below "evidence_threshold", nothing is merged into an existing one. A threshold above 1 disables its action. With
+			// "evidence_top_k" (an integer of at least 1, or null for no limit), only the K items of evidence with the highest model score
+			// are kept for every node and edge.
+			"create_threshold" : 0,
+			"evidence_threshold" : 0,
+			"evidence_top_k" : null,
+
 			// This dictionary allows using different names or disabling (making null) the various components of the EvidenceGraph.
 			// The names (values) must match the "tools" the Formalizer expects the Endpoint to provide.
 			// Sources is a list with any number of Source tools, everything else is a single tool or null.
