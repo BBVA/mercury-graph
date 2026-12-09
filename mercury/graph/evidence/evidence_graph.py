@@ -201,6 +201,8 @@ class EvidenceGraph(Agentic):
 		self._search_type = None
 		self._search_top_n = None
 
+		self._default_embedder = None		# The local model of ChromaDB, created on first use.
+
 		self._formalizer = None
 
 		self._ontology = None
@@ -692,6 +694,43 @@ class EvidenceGraph(Agentic):
 		return evidence['model_confidence_score']
 
 
+	def _embed(self, texts):
+		""" Returns the embeddings of a list of texts (a list of vectors, in the same order), computed with the embedding model of the
+		configuration: the local model of ChromaDB if it is None, or that model through litellm otherwise.
+		"""
+
+		if self._embedding_model is None:
+			embeddings = self._embed_with_default_model(texts)
+			return embeddings
+
+		import litellm
+
+		response = litellm.embedding(model = self._embedding_model, input = texts)
+		embeddings = [item['embedding'] for item in response.data]
+
+		return embeddings
+
+
+	def _embed_with_default_model(self, texts):
+		""" Returns the embeddings of a list of texts computed with the local model of ChromaDB. """
+
+		default_embedder = self._get_or_create_default_embedder()
+		embeddings = default_embedder(texts)
+
+		return embeddings
+
+
+	def _get_or_create_default_embedder(self):
+		""" Returns the local model of ChromaDB, creating it the first time it is needed (it is downloaded on its first use). """
+
+		if self._default_embedder is None:
+			from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2
+
+			self._default_embedder = ONNXMiniLM_L6_V2()
+
+		return self._default_embedder
+
+
 	def _connect_downstream(self):
 		""" Connects the EvidenceGraph to downstream components or systems.
 
@@ -808,6 +847,8 @@ class EvidenceGraph(Agentic):
 				pickle.dump(ntx, f)
 
 		self._graph	= None
+
+		self._default_embedder = None
 
 		self._formalizer = None
 		self._ontology = None

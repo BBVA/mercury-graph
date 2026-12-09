@@ -416,6 +416,57 @@ def test_evidence_graph_stops_on_an_invalid_top_n(value):
 	assert 'search_top_n' in logger[-1]['error']
 
 
+class _RecordingLitellmEmbedding:
+	"""Stands in for litellm.embedding: records its calls and returns one vector per text."""
+
+	def __init__(self):
+		self.calls = []
+
+	def __call__(self, model, input):
+		self.calls.append((model, input))
+		data = [{'embedding': [float(i), 1.0]} for i in range(len(input))]
+		return Mock(data = data)
+
+
+class _FakeDefaultModel:
+	"""Stands in for the local model of ChromaDB: counts how many times it is created and embeds a text as its length."""
+
+	created = 0
+
+	def __init__(self):
+		_FakeDefaultModel.created += 1
+
+	def __call__(self, texts):
+		embeddings = [[float(len(text))] for text in texts]
+		return embeddings
+
+
+def test_evidence_graph_embeds_with_litellm_when_a_model_is_named(monkeypatch):
+	"""With an embedding model in the configuration, the texts are embedded by that model through litellm."""
+	fake_embedding = _RecordingLitellmEmbedding()
+	monkeypatch.setattr('litellm.embedding', fake_embedding)
+	graph = _empty_graph(embedding_model = 'openai/text-embedding-3-small')
+
+	embeddings = graph._embed(['Ana leads Helios.', 'Helios is a solar car.'])
+
+	assert fake_embedding.calls == [('openai/text-embedding-3-small', ['Ana leads Helios.', 'Helios is a solar car.'])]
+	assert embeddings == [[0.0, 1.0], [1.0, 1.0]]
+
+
+def test_evidence_graph_embeds_with_the_default_model_created_once(monkeypatch):
+	"""Without an embedding model, the texts are embedded by the local model of ChromaDB, which is created only once."""
+	monkeypatch.setattr(_FakeDefaultModel, 'created', 0)
+	monkeypatch.setattr('chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2.ONNXMiniLM_L6_V2', _FakeDefaultModel)
+	graph = _empty_graph()
+
+	first = graph._embed(['Ana'])
+	second = graph._embed(['Helios'])
+
+	assert first == [[3.0]]
+	assert second == [[6.0]]
+	assert _FakeDefaultModel.created == 1
+
+
 def test_evidence_graph_creates_a_node():
 	"""A new node gets its description, the mention as alias, the editable status, its evidence and no merges."""
 	graph = _empty_graph()
