@@ -7,7 +7,7 @@ from mercury.graph.evidence.agentic import AgenticRunFailed
 
 from mercury.graph.evidence import AgenticGraph, EvidenceGraph
 from mercury.graph.evidence.agentic import AgenticRunInvalidRequest
-from mercury.graph.evidence.evidence_graph import NodeStatus
+from mercury.graph.evidence.evidence_graph import NodeStatus, SearchType
 
 
 class Downstream:
@@ -353,13 +353,27 @@ def test_evidence_graph_builds_an_item_of_evidence():
 
 
 def test_evidence_graph_reads_its_default_settings():
-	"""Without settings, every node and every evidence is stored and there is no limit of evidence."""
+	"""Without settings, every node and every evidence is stored, there is no limit of evidence, and the search uses the default
+	model of ChromaDB, the root of the type of the mention and a top 10."""
 	graph = _empty_graph()
 
 	assert graph.meta['state'] == graph.states.GRAPH_LOADED_OK.value
 	assert graph._create_threshold == 0
 	assert graph._evidence_threshold == 0
 	assert graph._evidence_top_k is None
+	assert graph._embedding_model is None
+	assert graph._search_type == SearchType.ROOT
+	assert graph._search_top_n == 10
+
+
+def test_evidence_graph_reads_its_search_settings():
+	"""The embedding model, the type of search and the top N are read from the configuration."""
+	graph = _empty_graph(embedding_model = 'openai/text-embedding-3-small', search_type = 'compatible', search_top_n = 5)
+
+	assert graph.meta['state'] == graph.states.GRAPH_LOADED_OK.value
+	assert graph._embedding_model == 'openai/text-embedding-3-small'
+	assert graph._search_type == SearchType.COMPATIBLE
+	assert graph._search_top_n == 5
 
 
 @pytest.mark.parametrize('value', [0, -1, 2.5, '10', True])
@@ -370,6 +384,36 @@ def test_evidence_graph_stops_on_an_invalid_top_k(value):
 
 	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
 	assert 'evidence_top_k' in logger[-1]['error']
+
+
+@pytest.mark.parametrize('value', ['', 1, ['x']])
+def test_evidence_graph_stops_on_an_invalid_embedding_model(value):
+	"""An embedding model that is not a name is logged and stops the EvidenceGraph in an error state."""
+	logger = []
+	graph = _empty_graph(logger = logger, embedding_model = value)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'embedding_model' in logger[-1]['error']
+
+
+@pytest.mark.parametrize('value', ['rot', 'ROOT', None, 1])
+def test_evidence_graph_stops_on_an_invalid_search_type(value):
+	"""A type of search that is not one of its values is logged and stops the EvidenceGraph in an error state."""
+	logger = []
+	graph = _empty_graph(logger = logger, search_type = value)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'search_type' in logger[-1]['error']
+
+
+@pytest.mark.parametrize('value', [0, -1, 2.5, '10', True, None])
+def test_evidence_graph_stops_on_an_invalid_top_n(value):
+	"""An invalid top N of the search is logged and stops the EvidenceGraph in an error state."""
+	logger = []
+	graph = _empty_graph(logger = logger, search_top_n = value)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'search_top_n' in logger[-1]['error']
 
 
 def test_evidence_graph_creates_a_node():

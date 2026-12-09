@@ -19,6 +19,16 @@ class NodeStatus(Enum):
 	NON_EDITABLE = 'non_editable'	# The description of the node is never updated (e.g., it was written by hand).
 
 
+class SearchType(Enum):
+	""" The `SearchType` is an enumeration of the nodes that are searched for the candidates of a mention, by their type. It is set
+	by the key "search_type" of the configuration of an EvidenceGraph.
+	"""
+
+	ROOT = 'root'				# The nodes whose type shares the first level with the type of the mention.
+	COMPATIBLE = 'compatible'	# The nodes of the type of the mention, its ancestors or its descendants.
+	ALL = 'all'					# Every node.
+
+
 class EvidenceGraph(Agentic):
 	""" The EvidenceGraph is the class that holds the knowledge about one or many sources in the form of a graph.
 
@@ -187,6 +197,9 @@ class EvidenceGraph(Agentic):
 		self._create_threshold = None		# Read from the configuration when piloted.
 		self._evidence_threshold = None
 		self._evidence_top_k = None
+		self._embedding_model = None
+		self._search_type = None
+		self._search_top_n = None
 
 		self._formalizer = None
 
@@ -310,29 +323,40 @@ class EvidenceGraph(Agentic):
 
 
 	def _read_settings(self):
-		""" Reads the thresholds and the top K of the evidence from the configuration. Raises a ValueError if the top K is not valid. """
-
-		evidence_top_k = self.conf.get('evidence_top_k', None)
+		""" Reads the thresholds, the top K of the evidence and the settings of the search from the configuration. Raises a ValueError
+		if any of them, except the thresholds, is not valid.
+		"""
 
 		self._create_threshold = self.conf.get('create_threshold', 0)
 		self._evidence_threshold = self.conf.get('evidence_threshold', 0)
-		self._evidence_top_k = self._read_top_k(evidence_top_k)
 
+		evidence_top_k = self.conf.get('evidence_top_k', None)
+		is_integer = isinstance(evidence_top_k, int) and not isinstance(evidence_top_k, bool)
+		is_valid = evidence_top_k is None or (is_integer and evidence_top_k >= 1)
+		if not is_valid:
+			raise ValueError('"evidence_top_k" must be an integer of at least 1, or null for no limit, not %r.' % (evidence_top_k,))
+		self._evidence_top_k = evidence_top_k
 
-	def _read_top_k(self, value):
-		""" Returns value, the "evidence_top_k" of the configuration, if it is None (no limit) or an integer of at least 1. Raises a
-		ValueError otherwise.
-		"""
+		embedding_model = self.conf.get('embedding_model', None)
+		is_name = isinstance(embedding_model, str) and embedding_model != ''
+		is_valid = embedding_model is None or is_name
+		if not is_valid:
+			raise ValueError('"embedding_model" must be a model name, or null for the default model of ChromaDB, not %r.' % (embedding_model,))
+		self._embedding_model = embedding_model
 
-		if value is None:
-			return None
+		search_type = self.conf.get('search_type', SearchType.ROOT.value)
+		valid_search_types = [member.value for member in SearchType]
+		if search_type not in valid_search_types:
+			valid_text = ', '.join(valid_search_types)
+			raise ValueError('"search_type" must be one of %s, not %r.' % (valid_text, search_type))
+		self._search_type = SearchType(search_type)
 
-		is_integer = isinstance(value, int) and not isinstance(value, bool)
-
-		if not is_integer or value < 1:
-			raise ValueError('"evidence_top_k" must be an integer of at least 1, or null for no limit, not %r.' % (value,))
-
-		return value
+		search_top_n = self.conf.get('search_top_n', 10)
+		is_integer = isinstance(search_top_n, int) and not isinstance(search_top_n, bool)
+		is_valid = is_integer and search_top_n >= 1
+		if not is_valid:
+			raise ValueError('"search_top_n" must be an integer of at least 1, not %r.' % (search_top_n,))
+		self._search_top_n = search_top_n
 
 
 	def _graph_from_initial_files(self):
