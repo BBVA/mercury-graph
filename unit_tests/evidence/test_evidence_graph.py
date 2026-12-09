@@ -1,4 +1,5 @@
 import pickle
+import zlib
 from unittest.mock import Mock
 
 import pandas as pd
@@ -465,6 +466,80 @@ def test_evidence_graph_embeds_with_the_default_model_created_once(monkeypatch):
 	assert first == [[3.0]]
 	assert second == [[6.0]]
 	assert _FakeDefaultModel.created == 1
+
+
+def _fake_embed(self, texts):
+	"""Stands in for EvidenceGraph._embed without a model: every word adds 1 to one of 64 positions, so texts that share words are
+	close. It uses crc32 because hash() changes between runs of Python."""
+	embeddings = []
+	for text in texts:
+		vector = [0.0] * 64
+		for word in text.lower().split():
+			position = zlib.crc32(word.strip('.,').encode()) % 64
+			vector[position] += 1.0
+		embeddings.append(vector)
+	return embeddings
+
+
+def test_evidence_graph_creates_an_empty_working_collection():
+	"""When piloted, the EvidenceGraph has an empty collection for the search, with the cosine distance."""
+	graph = _empty_graph()
+
+	assert graph._collection.count() == 0
+	assert graph._collection.configuration_json['hnsw']['space'] == 'cosine'
+
+
+def test_evidence_graphs_do_not_share_their_working_collections(monkeypatch):
+	"""Two EvidenceGraphs in the same process have different collections: what one indexes is not in the other."""
+	monkeypatch.setattr(EvidenceGraph, '_embed', _fake_embed)
+	graph = _empty_graph()
+	other = _empty_graph()
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+
+	graph.index_node('person|student|Ana')
+
+	assert graph._collection.count() == 1
+	assert other._collection.count() == 0
+
+
+def test_evidence_graph_indexes_a_node(monkeypatch):
+	"""A node is indexed with its id, its description, its embedding, its type and the first level of its type."""
+	monkeypatch.setattr(EvidenceGraph, '_embed', _fake_embed)
+	graph = _empty_graph()
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+
+	graph.index_node('person|student|Ana')
+
+	document = graph._collection.get(ids = ['person|student|Ana'], include = ['documents', 'metadatas', 'embeddings'])
+	expected_embedding = _fake_embed(graph, ['Ana leads Helios.'])[0]
+	assert document['documents'] == ['Ana leads Helios.']
+	assert document['metadatas'] == [{'type': 'person|student', 'root': 'person'}]
+	assert list(document['embeddings'][0]) == pytest.approx(expected_embedding)
+
+
+def test_evidence_graph_indexes_a_node_again_when_its_description_changes(monkeypatch):
+	"""Indexing a node again replaces its document: there is still one, with the new description and its embedding."""
+	monkeypatch.setattr(EvidenceGraph, '_embed', _fake_embed)
+	graph = _empty_graph()
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+	graph.index_node('person|student|Ana')
+	graph.merge_node('person|student|Ana', 'Ana builds solar cars.', 'Ana', _evidence(1.0))
+
+	graph.index_node('person|student|Ana')
+
+	document = graph._collection.get(ids = ['person|student|Ana'], include = ['documents', 'embeddings'])
+	expected_embedding = _fake_embed(graph, ['Ana builds solar cars.'])[0]
+	assert graph._collection.count() == 1
+	assert document['documents'] == ['Ana builds solar cars.']
+	assert list(document['embeddings'][0]) == pytest.approx(expected_embedding)
+
+
+def test_evidence_graph_does_not_index_a_missing_node():
+	"""Indexing a node that is not in the graph is an error."""
+	graph = _empty_graph()
+
+	with pytest.raises(ValueError):
+		graph.index_node('person|student|Ana')
 
 
 def test_evidence_graph_creates_a_node():

@@ -1,4 +1,4 @@
-import os, pickle
+import os, pickle, uuid
 
 from enum import Enum
 
@@ -202,6 +202,7 @@ class EvidenceGraph(Agentic):
 		self._search_top_n = None
 
 		self._default_embedder = None		# The local model of ChromaDB, created on first use.
+		self._collection = None				# The in-memory collection of the search, created when piloted.
 
 		self._formalizer = None
 
@@ -299,6 +300,8 @@ class EvidenceGraph(Agentic):
 							self._graph = MultiGraph(data = ntx)
 						else:
 							self._graph = self._graph_from_initial_files()
+
+					self._create_working_collection()
 
 				except Exception as e:
 					self.log_error('Graph could not be created and initialized for EvidenceGraph "%s": %s' % (self.name, e))
@@ -642,6 +645,45 @@ class EvidenceGraph(Agentic):
 		return True
 
 
+	def index_node(self, id):
+		""" Adds the node id to the index of the search, or replaces it if it is already there. Its description is embedded, and its
+		type and the first level of its type are kept to filter the search.
+
+		Args:
+			id (str): the id of the node, `type|name`.
+
+		Raises:
+			ValueError: if the node does not exist.
+		"""
+
+		ntx = self._graph.networkx
+
+		if id not in ntx:
+			raise ValueError('Node "%s" cannot be indexed: it does not exist.' % id)
+
+		description = ntx.nodes[id]['description']
+		embeddings = self._embed([description])
+		node_type = AgenticGraph.parent_of(id)
+		root = id.split('|')[0]
+		metadata = {'type': node_type, 'root': root}
+
+		self._collection.upsert(ids = [id], embeddings = embeddings, documents = [description], metadatas = [metadata])
+
+
+	def _create_working_collection(self):
+		""" Creates the in-memory collection where the nodes are indexed and searched. It has no embedding function (the
+		EvidenceGraph computes the embeddings) and uses the cosine distance.
+		"""
+
+		import chromadb
+
+		client = chromadb.EphemeralClient()
+		name = 'evidence-graph-%s' % uuid.uuid4().hex			# Ephemeral clients share their collections in a process.
+		configuration = {'hnsw': {'space': 'cosine'}}
+
+		self._collection = client.create_collection(name, embedding_function = None, configuration = configuration)
+
+
 	def _find_edge_key(self, src, relation, dst):
 		""" Returns the key in the graph of the edge from src to dst with the given relation, or None if there is none. """
 
@@ -849,6 +891,7 @@ class EvidenceGraph(Agentic):
 		self._graph	= None
 
 		self._default_embedder = None
+		self._collection = None
 
 		self._formalizer = None
 		self._ontology = None
