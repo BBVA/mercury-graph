@@ -29,8 +29,8 @@ class MatchNodeJevDecider(Decider):
 		logger (list): an optional logger to use for logging events. It must provide an `append()` method to add new events.
 	"""
 
-	def __init__(self, schema, extra_args, endpoint=None, logger=None):
-		super().__init__(schema, extra_args, endpoint=endpoint, logger=logger)
+	def __init__(self, schema, extra_args, endpoint = None, logger = None):
+		super().__init__(schema, extra_args, endpoint = endpoint, logger = logger)
 
 		self.question = 'MATCH_NODE'
 
@@ -91,7 +91,15 @@ class MatchNodeJevDecider(Decider):
 
 
 	def _answer(self, arguments):
-		""" Returns the score and the decision of the model for the mention and the known instance of the arguments. """
+		""" This is the actual API call to the Jev API.
+
+		Args:
+			arguments (dict): the arguments of `match_node`: the `node` (the known instance), the `mention` and, optionally, the
+				`context`.
+
+		Returns:
+			(dict): the answer of the API, with the score and whether the mention is the known instance.
+		"""
 
 		json = self.json.copy()
 		json['state'] = MatchNodeLayaPrompter.create_state(arguments)
@@ -107,7 +115,7 @@ class MatchNodeJevDecider(Decider):
 
 
 	def _build_headers(self):
-		""" Returns the headers to use for the API call. """
+		""" Creates the attribute `self.headers` if the API KEY is successfully retrieved from the environment variable. """
 
 		storage = self.conf.get('api_key_storage', None)
 		if storage is None:
