@@ -282,7 +282,7 @@ def _csv(directory, name, rows):
 
 def _school_ontology(directory):
 	"""Returns a ready ontology of persons, students, projects and schools, with relationships between them."""
-	entities = ['person', 'person|student', 'person|teacher', 'project', 'organization', 'organization|school']
+	entities = ['person', 'person|student', 'person|student|graduate', 'person|teacher', 'project', 'organization', 'organization|school']
 	relations = [('works_on', 'person', 'project'), ('works_on|leads', 'person', 'project'), ('teaches_at', 'person|teacher', 'organization|school')]
 	ontology = AgenticGraph(schema = 'ontology', extra_args = {
 		'nodes': _csv(directory, 'entities', [{'id': i, 'definition': 'A %s.' % i} for i in entities]),
@@ -1061,6 +1061,108 @@ def test_evidence_graph_deletes_its_working_collection_on_close():
 
 	names = [collection.name for collection in client.list_collections()]
 	assert name not in names
+
+
+_SEARCH_NODES = {
+	'person|Ana': 'Ana volunteers at the science fair.',
+	'person|student|Noah': 'Noah builds solar cars.',
+	'person|student|graduate|Mia': 'Mia graduated in physics.',
+	'person|teacher|Elena': 'Elena teaches chemistry.',
+	'project|Helios': 'Helios is a solar car.'
+}
+
+
+def _searchable_graph(directory, **settings):
+	"""Returns an EvidenceGraph with the given settings and the school ontology, piloted until it is ready, with the nodes of
+	_SEARCH_NODES."""
+	graph, _, _ = _connected_graph(schema = 'searchable', ontology = _school_ontology(directory), **settings)
+	graph.pilot(graph.states.READY.value)
+	for id, description in _SEARCH_NODES.items():
+		mention = id.split('|')[-1]
+		graph.create_node(id, description, mention, _evidence(1.0))
+	return graph
+
+
+def _candidate_ids(candidates):
+	"""Returns the sorted ids of a list of candidates."""
+	ids = [candidate['id'] for candidate in candidates]
+	return sorted(ids)
+
+
+def test_evidence_graph_finds_the_node_of_a_paragraph(tmp_path):
+	"""The first candidate of a paragraph is the node whose description shares its words."""
+	graph = _searchable_graph(tmp_path)
+
+	candidates = graph.search_candidates('Noah builds solar cars for the fair.', 'person|student')
+
+	assert candidates[0]['id'] == 'person|student|Noah'
+
+
+def test_evidence_graph_returns_candidates_sorted_by_distance(tmp_path):
+	"""Every candidate has the id of a node and its distance, from the closest to the farthest."""
+	graph = _searchable_graph(tmp_path)
+
+	candidates = graph.search_candidates('Noah builds solar cars for the fair.', 'person|student')
+
+	distances = [candidate['distance'] for candidate in candidates]
+	assert all(set(candidate) == {'id', 'distance'} for candidate in candidates)
+	assert distances == sorted(distances)
+
+
+def test_evidence_graph_returns_at_most_the_top_n_candidates(tmp_path):
+	"""With a "search_top_n" of 2 and more nodes of a compatible type, there are 2 candidates."""
+	graph = _searchable_graph(tmp_path, search_top_n = 2)
+
+	candidates = graph.search_candidates('Noah builds solar cars for the fair.', 'person|student')
+
+	assert len(candidates) == 2
+
+
+def test_evidence_graph_finds_a_created_node_right_away(tmp_path):
+	"""A node created with create_node is a candidate in the next search."""
+	graph = _searchable_graph(tmp_path)
+	graph.create_node('person|Lea', 'Lea paints murals.', 'Lea', _evidence(1.0))
+
+	candidates = graph.search_candidates('Lea paints murals in town.', 'person')
+
+	assert candidates[0]['id'] == 'person|Lea'
+
+
+def test_evidence_graph_searches_the_root_of_the_type(tmp_path):
+	"""With "root", a mention of a student finds every person, including the sibling teacher, and no project."""
+	graph = _searchable_graph(tmp_path, search_type = 'root')
+
+	candidates = graph.search_candidates('Noah builds solar cars for the fair.', 'person|student')
+
+	assert _candidate_ids(candidates) == ['person|Ana', 'person|student|Noah', 'person|student|graduate|Mia', 'person|teacher|Elena']
+
+
+def test_evidence_graph_searches_the_compatible_types(tmp_path):
+	"""With "compatible", a mention of a student finds persons, students and graduates (its ancestor, its type and its descendant),
+	but not the sibling teacher nor a project."""
+	graph = _searchable_graph(tmp_path, search_type = 'compatible')
+
+	candidates = graph.search_candidates('Noah builds solar cars for the fair.', 'person|student')
+
+	assert _candidate_ids(candidates) == ['person|Ana', 'person|student|Noah', 'person|student|graduate|Mia']
+
+
+def test_evidence_graph_searches_every_node(tmp_path):
+	"""With "all", a mention finds the nodes of every type."""
+	graph = _searchable_graph(tmp_path, search_type = 'all')
+
+	candidates = graph.search_candidates('Noah builds solar cars for the fair.', 'person|student')
+
+	assert _candidate_ids(candidates) == sorted(_SEARCH_NODES)
+
+
+def test_evidence_graph_finds_no_candidates_in_an_empty_graph():
+	"""An empty graph has no candidates, and searching it is not an error."""
+	graph = _empty_graph()
+
+	candidates = graph.search_candidates('Noah builds solar cars.', 'person|student')
+
+	assert candidates == []
 
 
 # if __name__ == "__main__":

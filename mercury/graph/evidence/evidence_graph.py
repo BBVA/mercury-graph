@@ -2,6 +2,8 @@ import os, pickle, uuid
 
 from enum import Enum
 
+from numpy import where
+
 from .agentic import Agentic, AgenticRunInvalidRequest, AgenticRunFailed
 from .source import Source
 from .agentic_graph import AgenticGraph, GraphState, MultiGraph
@@ -689,6 +691,36 @@ class EvidenceGraph(Agentic):
 		self._index_nodes([id])
 
 
+	def search_candidates(self, paragraph, type):
+		""" Returns the top N known nodes that could be the one a mention of the given type refers to: those whose description is the
+		closest to the paragraph of the mention, among the nodes that the "search_type" of the configuration allows for its type.
+
+		Args:
+			paragraph (str): the paragraph where the mention is.
+			type (str): the type of the mention, a type of entity of the ontology.
+
+		Returns:
+			(list): the candidates, from the closest to the farthest, as dicts with the `id` of the node and its cosine `distance` to the
+				paragraph (0 is identical, 2 is opposite).
+		"""
+
+		embeddings = self._embed([paragraph])
+		filter = self._build_type_filter(type)
+
+		result = self._working_collection.query(query_embeddings = embeddings, n_results = self._search_top_n, where = filter,
+												include = ['distances'])
+
+		ids = result['ids'][0]			# The result has one list per query embedding: there is only one.
+		distances = result['distances'][0]
+
+		candidates = []
+		for id, distance in zip(ids, distances):
+			candidate = {'id': id, 'distance': distance}
+			candidates.append(candidate)
+
+		return candidates
+
+
 	def _index_nodes(self, ids):
 		""" Adds the nodes ids to the working collection, or replaces them, embedding their descriptions in batches. """
 
@@ -725,6 +757,46 @@ class EvidenceGraph(Agentic):
 			metadatas.append(metadata)
 
 		self._working_collection.upsert(ids = ids, embeddings = embeddings, documents = descriptions, metadatas = metadatas)
+
+
+	def _build_type_filter(self, type):
+		""" Returns the filter of the search (a "where" of ChromaDB) for a mention of the given type, as the "search_type" of the
+		configuration says, or None to search every node.
+		"""
+
+		if self._search_type == SearchType.ROOT:
+			root = type.split('|')[0]
+			where = {'root': root}
+			return where
+
+		if self._search_type == SearchType.COMPATIBLE:
+			compatible_types = self._find_compatible_types(type)
+			where = {'type': {'$in': compatible_types}}
+			return where
+
+		return None
+
+
+	def _find_compatible_types(self, type):
+		""" Returns the types compatible with the given type: itself, its ancestors (from the type) and its descendants (from the
+		ontology). A type that is not in the ontology has no descendants.
+		"""
+
+		compatible_types = []
+
+		ancestor = type
+		while ancestor is not None:
+			compatible_types.append(ancestor)
+			ancestor = AgenticGraph.parent_of(ancestor)
+
+		concepts = self._ontology._graph.networkx.nodes
+
+		for concept in concepts:
+			is_descendant = concept != type and AgenticGraph.descends_from(concept, type)
+			if is_descendant:
+				compatible_types.append(concept)
+
+		return compatible_types
 
 
 	def _create_working_collection(self):
