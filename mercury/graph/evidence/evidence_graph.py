@@ -2,8 +2,6 @@ import os, pickle, uuid
 
 from enum import Enum
 
-from numpy import where
-
 from .agentic import Agentic, AgenticRunInvalidRequest, AgenticRunFailed
 from .source import Source
 from .agentic_graph import AgenticGraph, GraphState, MultiGraph
@@ -705,9 +703,9 @@ class EvidenceGraph(Agentic):
 		"""
 
 		embeddings = self._embed([paragraph])
-		filter = self._build_type_filter(type)
+		search_filter = self._build_type_filter(type)
 
-		result = self._working_collection.query(query_embeddings = embeddings, n_results = self._search_top_n, where = filter,
+		result = self._working_collection.query(query_embeddings = embeddings, n_results = self._search_top_n, where = search_filter,
 												include = ['distances'])
 
 		ids = result['ids'][0]			# The result has one list per query embedding: there is only one.
@@ -766,13 +764,13 @@ class EvidenceGraph(Agentic):
 
 		if self._search_type == SearchType.ROOT:
 			root = type.split('|')[0]
-			where = {'root': root}
-			return where
+			search_filter = {'root': root}
+			return search_filter
 
 		if self._search_type == SearchType.COMPATIBLE:
 			compatible_types = self._find_compatible_types(type)
-			where = {'type': {'$in': compatible_types}}
-			return where
+			search_filter = {'type': {'$in': compatible_types}}
+			return search_filter
 
 		return None
 
