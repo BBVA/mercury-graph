@@ -35,17 +35,7 @@ class MatchNodeJevDecider(Decider):
 		self.question = 'MATCH_NODE'
 
 		self.headers = None
-		self.json	 = {'model': 'jev-latest',
-		                'questions': {
-							'same': {
-								'type': 'noul',
-								'instructions': 'Does the mention refer to the same real-world entity as the known instance?',
-								'criteria': {
-									'true': 'the mention refers to the known instance',
-									'false': 'the mention refers to a different entity'
-								}
-							}
-						}}
+		self.json	 = {'model': 'jev-latest', 'questions': MatchNodeSystemOnePrompter.QUESTIONS}
 
 		self.threshold = self.conf.get('threshold', 0.5)
 
