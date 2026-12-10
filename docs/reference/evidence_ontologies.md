@@ -170,7 +170,9 @@ The initial graph is configured in the [`EvidenceGraph`](evidence.md#mercury.gra
 ```
 
 The names of the keys tell the difference: `nodes` and `edges` define the ontology, while `initial_nodes` and `initial_edges` are only
-the starting point of a graph that grows. Both are only read when their pickle does not exist.
+the starting point of a graph that grows. Both are only read when their pickle does not exist. The EvidenceGraph also saves the index
+of its search next to its pickle (`graphs/e_graph_index/`): deleting the pickle to load the initial graph again builds the index again
+too.
 
 ## Validation
 

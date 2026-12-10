@@ -63,7 +63,9 @@ class EvidenceGraph(Agentic):
 	`AgenticGraph` does. There are enough differences (initialization, capabilities, much larger size) and the commonalities are mostly
 	contained in the class `MultiGraph` which both use to justify this decision.
 
-	The graph is persisted to disk using a pickle file and a configuration mechanism identical to that of `AgenticGraph`.
+	The graph is persisted to disk using a pickle file and a configuration mechanism identical to that of `AgenticGraph`. The index of
+	the search (see below) is saved at the same time, in a directory next to the pickle and named after it (`graphs/e_graph.pickle` →
+	`graphs/e_graph_index/`). Without `"persistence"`, neither is saved.
 
 	## Connection to the ontology is via the Formalizer
 
@@ -131,6 +133,40 @@ class EvidenceGraph(Agentic):
 
 	A threshold above 1 disables its action, e.g., a `"create_threshold"` of 1.1 only adds evidence to the nodes it already has.
 
+	## Searching for candidates
+
+	[`search_candidates()`][mercury.graph.evidence.EvidenceGraph.search_candidates] returns the known nodes that could be the one a
+	mention refers to: the top N nodes whose description is the closest to the paragraph of the mention, with their cosine distance
+	(0 is identical, 2 is opposite).
+
+	It searches an index (ChromaDB) with one document per node: the embedding of its description, its type and the first level of its
+	type. The index works as the graph does: it is loaded into memory when the EvidenceGraph is piloted, `create_node()` and
+	`merge_node()` keep it up to date right away (a node can be found by the next mention of the same paragraph), and it is saved in
+	`close()`, together with the graph.
+
+	- A graph built from the initial files is indexed when it is loaded.
+	- A graph loaded from its pickle gets its saved index, without embedding anything again. If the index does not have the nodes of
+	  the graph with their descriptions, the EvidenceGraph stops in the `ERR_GRAPH_INIT` state: the graph and the index are saved
+	  together, so a difference is a symptom of a deeper problem. The message says to delete the directory of the index, so that it is
+	  built again.
+	- When there is no saved index, or it was built with another embedding model, every node is indexed again and a message is logged.
+
+	Three keys of the configuration set the search. An invalid value stops the EvidenceGraph in the `ERR_GRAPH_INIT` state.
+
+	- `"embedding_model"` (null by default): null is the local model of ChromaDB, downloaded on its first use; a name (e.g.,
+	  `"openai/text-embedding-3-small"`) is that model through litellm.
+	- `"search_type"` (`"root"` by default): which nodes are searched for a mention, by their type (the values of `SearchType`).
+	- `"search_top_n"` (10 by default): N, the number of candidates.
+
+	| `"search_type"` | Nodes searched for a mention of type `person|student` |
+	|---|---|
+	| `"root"` | Those whose type shares the first level with the type of the mention: every `person`. |
+	| `"compatible"` | Those of the type of the mention, its ancestors or its descendants (from the ontology): `person`, `person|student` and its descendants, but not `person|teacher`. |
+	| `"all"` | Every node. |
+
+	The type of a mention is read by a model and can be wrong, most often between siblings (a teacher read as a student), and a node
+	left out by the filter can never be found. That is why `"root"` is the default.
+
 	## Building the entire EvidenceGraph from Sources
 
 	This is done by "crawling" the sources. The mechanism is similar to "reading" by a human, instead of training over the entire corpus.
@@ -170,7 +206,9 @@ class EvidenceGraph(Agentic):
 
 	## Known Limitations
 
-	- Reading text does not create or merge nodes and edges yet: `read_text` is a placeholder that does not call the methods above.
+	- Reading text does not create or merge nodes and edges yet: `read_text` is a placeholder that does not call the methods above,
+	  nor `search_candidates()`.
+	- `search_candidates()` is a method, not a capability of the Agentic API yet: it will be one when the EvidenceGraph can be queried.
 	- Two different entities with the same type and name have the same id: creating the second one is an error.
 	- The size of the EvidenceGraph is limited by the current implementation to a NetworkX multigraph that fits in memory.
 	- Some mechanism that allows distributing the computation of one large EvidenceGraph across multiple machines will be necessary.
