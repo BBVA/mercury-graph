@@ -9,7 +9,7 @@ import requests
 from mercury.graph.evidence import DeciderState
 from mercury.graph.evidence.agentic import AgenticRunInvalidRequest, AgenticRunInvalidState
 from mercury.graph.evidence.deciders import XNodesGl2Decider, XEdgesGl2Decider, MatchNodeJevDecider, MatchNodeLayaDecider, \
-	MatchNodeLayaPrompter
+	MatchNodeSystemOnePrompter
 from mercury.graph.evidence.deciders.gl2_decider import Gl2Decider
 
 
@@ -285,7 +285,7 @@ def test_matchnodejevdecider_run(monkeypatch, jev_post, score, options, same):
 	assert kwargs['timeout'] == 30
 	assert kwargs['json']['model'] == 'jev-latest'
 	assert kwargs['json']['questions']['same']['type'] == 'noul'
-	assert kwargs['json']['state'] == MatchNodeLayaPrompter.create_state(arguments)
+	assert kwargs['json']['state'] == MatchNodeSystemOnePrompter.create_state(arguments)
 
 	arguments = _laya_arguments()
 	decider.run(_request(decider, arguments))
@@ -505,14 +505,14 @@ def test_matchnodelayadecider_run_answers_score_and_same(monkeypatch, score, thr
 	assert response == {'finish_reason': 'stop', 'message': {'score': score, 'same': same}}
 
 
-def test_matchnodelayaprompter_create_state():
+def test_MatchNodeSystemOnePrompter_create_state():
 	""" The state has the known instance, the mention with the definition of its type and the context, in that order. """
 	arguments = _laya_arguments()
 	arguments['node']['names'] = ['Elena Ruiz', 'Ms. Ruiz']
 	arguments['mention']['texts'] = ['Ms. Ruiz took the team to the fair.']
 	arguments['context'] = 'The Brookdale Science Fair.'
 
-	laya_state = MatchNodeLayaPrompter.create_state(arguments)
+	laya_state = MatchNodeSystemOnePrompter.create_state(arguments)
 
 	assert list(laya_state) == ['known_instance', 'mention', 'context']
 	assert laya_state['known_instance'] == {
@@ -529,9 +529,9 @@ def test_matchnodelayaprompter_create_state():
 	assert laya_state['context'] == 'The Brookdale Science Fair.'
 
 
-def test_matchnodelayaprompter_create_state_leaves_out_missing_fields():
+def test_MatchNodeSystemOnePrompter_create_state_leaves_out_missing_fields():
 	""" The optional fields that the arguments do not have are not in the state. """
-	laya_state = MatchNodeLayaPrompter.create_state(_laya_arguments())
+	laya_state = MatchNodeSystemOnePrompter.create_state(_laya_arguments())
 
 	assert list(laya_state) == ['known_instance', 'mention']
 	assert list(laya_state['known_instance']) == ['id', 'description']
@@ -539,7 +539,7 @@ def test_matchnodelayaprompter_create_state_leaves_out_missing_fields():
 
 
 def test_matchnodelayadecider_run_asks_the_prompter(monkeypatch):
-	""" Laya is asked the state and the questions of MatchNodeLayaPrompter. """
+	""" Laya is asked the state and the questions of MatchNodeSystemOnePrompter. """
 	arguments = _laya_arguments()
 	arguments['context'] = 'The Brookdale Science Fair.'
 
@@ -547,7 +547,7 @@ def test_matchnodelayadecider_run_asks_the_prompter(monkeypatch):
 	decider = _ready_laya_decider(monkeypatch, model)
 	decider.run(_request(decider, arguments))
 
-	expected = (MatchNodeLayaPrompter.create_state(arguments), MatchNodeLayaPrompter.QUESTIONS)
+	expected = (MatchNodeSystemOnePrompter.create_state(arguments), MatchNodeSystemOnePrompter.QUESTIONS)
 
 	assert model.calls[0] == expected
 

@@ -2,7 +2,7 @@ import os, requests
 
 from mercury.graph.evidence import Decider, DeciderState
 from mercury.graph.evidence.agentic import AgenticRunInvalidRequest, AgenticRunInvalidState
-from .match_node_laya_decider import MatchNodeLayaPrompter
+from .match_node_laya_decider import MatchNodeSystemOnePrompter
 
 
 class MatchNodeJevDecider(Decider):
@@ -102,7 +102,7 @@ class MatchNodeJevDecider(Decider):
 		"""
 
 		json = self.json.copy()
-		json['state'] = MatchNodeLayaPrompter.create_state(arguments)
+		json['state'] = MatchNodeSystemOnePrompter.create_state(arguments)
 
 		response = requests.post(self.conf['url'], headers = self.headers, json = json, timeout = 30)
 
