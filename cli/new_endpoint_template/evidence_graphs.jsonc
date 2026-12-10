@@ -25,7 +25,8 @@
 			"initial_edges" : {"type" : "csv", "$path" : "initial_graph/edges.csv"},
 
 			// This is where the EvidenceGraph will persist itself. When this file exists, it is loaded and the initial graph is ignored.
-			// It is a pickle of a NetworkX graph.
+			// It is a pickle of a NetworkX graph. The index of the search is saved next to it, in "graphs/e_graph_index/": if it is deleted,
+			// it is built again on the next start.
 			// $path is a relative path (inside the endpoint) that will be resolved by the Endpoint at runtime and become "path".
 			"persistence" : {"type" : "pickle", "$path" : "graphs/e_graph.pickle"},
 
@@ -37,6 +38,15 @@
 			"create_threshold" : 0,
 			"evidence_threshold" : 0,
 			"evidence_top_k" : null,
+
+			// How the EvidenceGraph searches its nodes for the candidates of a mention: the "search_top_n" nodes whose description is the
+			// closest to the paragraph. "embedding_model" is null for the local model of ChromaDB (downloaded on its first use) or the
+			// name of a model available through litellm (e.g., "openai/text-embedding-3-small"). "search_type" sets which nodes are
+			// searched by their type: "root" (those that share the first level with the type of the mention, e.g. every person for a
+			// student), "compatible" (the type of the mention, its ancestors and its descendants) or "all".
+			"embedding_model" : null,
+			"search_type" : "root",
+			"search_top_n" : 10,
 
 			// This dictionary allows using different names or disabling (making null) the various components of the EvidenceGraph.
 			// The names (values) must match the "tools" the Formalizer expects the Endpoint to provide.

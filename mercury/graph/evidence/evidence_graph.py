@@ -1,4 +1,4 @@
-import os, pickle
+import os, pickle, uuid
 
 from enum import Enum
 
@@ -10,6 +10,10 @@ from .crawl import Crawl
 from .agent import Agent
 
 
+INDEX_COLLECTION = 'nodes'		# The name of the persisted collection of the index, in its own directory.
+INDEX_BATCH_SIZE = 500			# The number of nodes embedded or copied at once.
+
+
 class NodeStatus(Enum):
 	""" The `NodeStatus` is an enumeration of the statuses of a node of an EvidenceGraph. A node stores the value of its status (a
 	string) in its `status` attribute.
@@ -17,6 +21,16 @@ class NodeStatus(Enum):
 
 	EDITABLE = 'editable'			# Reading text can update the description of the node.
 	NON_EDITABLE = 'non_editable'	# The description of the node is never updated (e.g., it was written by hand).
+
+
+class SearchType(Enum):
+	""" The `SearchType` is an enumeration of the nodes that are searched for the candidates of a mention, by their type. It is set
+	by the key "search_type" of the configuration of an EvidenceGraph.
+	"""
+
+	ROOT = 'root'				# The nodes whose type shares the first level with the type of the mention.
+	COMPATIBLE = 'compatible'	# The nodes of the type of the mention, its ancestors or its descendants.
+	ALL = 'all'					# Every node.
 
 
 class EvidenceGraph(Agentic):
@@ -49,7 +63,9 @@ class EvidenceGraph(Agentic):
 	`AgenticGraph` does. There are enough differences (initialization, capabilities, much larger size) and the commonalities are mostly
 	contained in the class `MultiGraph` which both use to justify this decision.
 
-	The graph is persisted to disk using a pickle file and a configuration mechanism identical to that of `AgenticGraph`.
+	The graph is persisted to disk using a pickle file and a configuration mechanism identical to that of `AgenticGraph`. The index of
+	the search (see below) is saved at the same time, in a directory next to the pickle and named after it (`graphs/e_graph.pickle` →
+	`graphs/e_graph_index/`). Without `"persistence"`, neither is saved.
 
 	## Connection to the ontology is via the Formalizer
 
@@ -105,8 +121,10 @@ class EvidenceGraph(Agentic):
 	Nodes and edges are stored by [`create_node()`][mercury.graph.evidence.EvidenceGraph.create_node],
 	[`merge_node()`][mercury.graph.evidence.EvidenceGraph.merge_node],
 	[`create_edge()`][mercury.graph.evidence.EvidenceGraph.create_edge] and
-	[`merge_edge()`][mercury.graph.evidence.EvidenceGraph.merge_edge]. They call no model: they store what they are given, with
-	three keys of the configuration:
+	[`merge_edge()`][mercury.graph.evidence.EvidenceGraph.merge_edge]. They store what they are given: descriptions and decisions are
+	already computed, and the only model they call is the embedding model, to keep the description of a created or changed node in
+	the index of the search (before the graph is changed, so that a failure changes nothing). They use three keys of the
+	configuration:
 
 	- `"create_threshold"` (0 by default): nodes and edges whose model score is below it are not created.
 	- `"evidence_threshold"` (0 by default): nothing is merged into a node or an edge when the model score is below it.
@@ -114,6 +132,40 @@ class EvidenceGraph(Agentic):
 	  integer of at least 1, or the EvidenceGraph stops in the `ERR_GRAPH_INIT` state.
 
 	A threshold above 1 disables its action, e.g., a `"create_threshold"` of 1.1 only adds evidence to the nodes it already has.
+
+	## Searching for candidates
+
+	[`search_candidates()`][mercury.graph.evidence.EvidenceGraph.search_candidates] returns the known nodes that could be the one a
+	mention refers to: the top N nodes whose description is the closest to the paragraph of the mention, with their cosine distance
+	(0 is identical, 2 is opposite).
+
+	It searches an index (ChromaDB) with one document per node: the embedding of its description, its type and the first level of its
+	type. The index works as the graph does: it is loaded into memory when the EvidenceGraph is piloted, `create_node()` and
+	`merge_node()` keep it up to date right away (a node can be found by the next mention of the same paragraph), and it is saved in
+	`close()`, together with the graph.
+
+	- A graph built from the initial files is indexed when it is loaded.
+	- A graph loaded from its pickle gets its saved index, without embedding anything again. If the index does not have the nodes of
+	  the graph with their descriptions, the EvidenceGraph stops in the `ERR_GRAPH_INIT` state: the graph and the index are saved
+	  together, so a difference is a symptom of a deeper problem. The message says to delete the directory of the index, so that it is
+	  built again.
+	- When there is no saved index, or it was built with another embedding model, every node is indexed again and a message is logged.
+
+	Three keys of the configuration set the search. An invalid value stops the EvidenceGraph in the `ERR_GRAPH_INIT` state.
+
+	- `"embedding_model"` (null by default): null is the local model of ChromaDB, downloaded on its first use; a name (e.g.,
+	  `"openai/text-embedding-3-small"`) is that model through litellm.
+	- `"search_type"` (`"root"` by default): which nodes are searched for a mention, by their type (the values of `SearchType`).
+	- `"search_top_n"` (10 by default): N, the number of candidates.
+
+	| `"search_type"` | Nodes searched for a mention of type `person|student` |
+	|---|---|
+	| `"root"` | Those whose type shares the first level with the type of the mention: every `person`. |
+	| `"compatible"` | Those of the type of the mention, its ancestors or its descendants (from the ontology): `person`, `person|student` and its descendants, but not `person|teacher`. |
+	| `"all"` | Every node. |
+
+	The type of a mention is read by a model and can be wrong, most often between siblings (a teacher read as a student), and a node
+	left out by the filter can never be found. That is why `"root"` is the default.
 
 	## Building the entire EvidenceGraph from Sources
 
@@ -154,7 +206,9 @@ class EvidenceGraph(Agentic):
 
 	## Known Limitations
 
-	- Reading text does not create or merge nodes and edges yet: `read_text` is a placeholder that does not call the methods above.
+	- Reading text does not create or merge nodes and edges yet: `read_text` is a placeholder that does not call the methods above,
+	  nor `search_candidates()`.
+	- `search_candidates()` is a method, not a capability of the Agentic API yet: it will be one when the EvidenceGraph can be queried.
 	- Two different entities with the same type and name have the same id: creating the second one is an error.
 	- The size of the EvidenceGraph is limited by the current implementation to a NetworkX multigraph that fits in memory.
 	- Some mechanism that allows distributing the computation of one large EvidenceGraph across multiple machines will be necessary.
@@ -187,6 +241,13 @@ class EvidenceGraph(Agentic):
 		self._create_threshold = None		# Read from the configuration when piloted.
 		self._evidence_threshold = None
 		self._evidence_top_k = None
+		self._embedding_model = None
+		self._search_type = None
+		self._search_top_n = None
+
+		self._default_embedder = None		# The local model of ChromaDB, created on first use.
+		self._working_client = None
+		self._working_collection = None				# The in-memory collection of the search, created when piloted.
 
 		self._formalizer = None
 
@@ -268,6 +329,7 @@ class EvidenceGraph(Agentic):
 					self._read_settings()
 
 					self._from_initial_graph = False
+					from_pickle = False
 					self._fname = self.conf.get('persistence', None)
 					if self._fname is None:
 						self._graph = self._graph_from_initial_files()
@@ -282,8 +344,12 @@ class EvidenceGraph(Agentic):
 							with open(self._fname, 'rb') as f:
 								ntx = pickle.load(f)			# A NetworkX graph object saved by this class.
 							self._graph = MultiGraph(data = ntx)
+							from_pickle = True
 						else:
 							self._graph = self._graph_from_initial_files()
+
+					self._create_working_collection()
+					self._fill_working_collection(from_pickle)
 
 				except Exception as e:
 					self.log_error('Graph could not be created and initialized for EvidenceGraph "%s": %s' % (self.name, e))
@@ -310,29 +376,40 @@ class EvidenceGraph(Agentic):
 
 
 	def _read_settings(self):
-		""" Reads the thresholds and the top K of the evidence from the configuration. Raises a ValueError if the top K is not valid. """
-
-		evidence_top_k = self.conf.get('evidence_top_k', None)
+		""" Reads the thresholds, the top K of the evidence and the settings of the search from the configuration. Raises a ValueError
+		if any of them, except the thresholds, is not valid.
+		"""
 
 		self._create_threshold = self.conf.get('create_threshold', 0)
 		self._evidence_threshold = self.conf.get('evidence_threshold', 0)
-		self._evidence_top_k = self._read_top_k(evidence_top_k)
 
+		evidence_top_k = self.conf.get('evidence_top_k', None)
+		is_integer = isinstance(evidence_top_k, int) and not isinstance(evidence_top_k, bool)
+		is_valid = evidence_top_k is None or (is_integer and evidence_top_k >= 1)
+		if not is_valid:
+			raise ValueError('"evidence_top_k" must be an integer of at least 1, or null for no limit, not %r.' % (evidence_top_k,))
+		self._evidence_top_k = evidence_top_k
 
-	def _read_top_k(self, value):
-		""" Returns value, the "evidence_top_k" of the configuration, if it is None (no limit) or an integer of at least 1. Raises a
-		ValueError otherwise.
-		"""
+		embedding_model = self.conf.get('embedding_model', None)
+		is_name = isinstance(embedding_model, str) and embedding_model != ''
+		is_valid = embedding_model is None or is_name
+		if not is_valid:
+			raise ValueError('"embedding_model" must be a model name, or null for the default model of ChromaDB, not %r.' % (embedding_model,))
+		self._embedding_model = embedding_model
 
-		if value is None:
-			return None
+		search_type = self.conf.get('search_type', SearchType.ROOT.value)
+		valid_search_types = [member.value for member in SearchType]
+		if search_type not in valid_search_types:
+			valid_text = ', '.join(valid_search_types)
+			raise ValueError('"search_type" must be one of %s, not %r.' % (valid_text, search_type))
+		self._search_type = SearchType(search_type)
 
-		is_integer = isinstance(value, int) and not isinstance(value, bool)
-
-		if not is_integer or value < 1:
-			raise ValueError('"evidence_top_k" must be an integer of at least 1, or null for no limit, not %r.' % (value,))
-
-		return value
+		search_top_n = self.conf.get('search_top_n', 10)
+		is_integer = isinstance(search_top_n, int) and not isinstance(search_top_n, bool)
+		is_valid = is_integer and search_top_n >= 1
+		if not is_valid:
+			raise ValueError('"search_top_n" must be an integer of at least 1, not %r.' % (search_top_n,))
+		self._search_top_n = search_top_n
 
 
 	def _graph_from_initial_files(self):
@@ -473,7 +550,9 @@ class EvidenceGraph(Agentic):
 
 	def create_node(self, id, description, mention, evidence):
 		""" Creates the node id, with its description, the mention as its only alias and its first evidence, unless the model score of
-		the evidence is below the "create_threshold" of the configuration. It calls no model: the description is already computed.
+		the evidence is below the "create_threshold" of the configuration, and adds it to the index of the search. The description is
+		already computed: the only model it calls is the embedding model, before the graph is changed, so that a failure changes
+		nothing.
 
 		Args:
 			id (str): the id of the node, `type|name`.
@@ -496,8 +575,12 @@ class EvidenceGraph(Agentic):
 		if evidence['model_confidence_score'] < self._create_threshold:
 			return False
 
+		embeddings = self._embed([description])			# Before changing the graph: if it fails, nothing has changed.
+
 		ntx.add_node(id, description = description, aliases = [mention], status = NodeStatus.EDITABLE.value, evidence = [evidence],
 					 merges = 0)
+
+		self._upsert_nodes([id], [description], embeddings)
 
 		return True
 
@@ -505,7 +588,9 @@ class EvidenceGraph(Agentic):
 	def merge_node(self, id, description, mention, evidence):
 		""" Merges what a paragraph says about the existing node id: appends the evidence, adds the mention to the aliases if it is new,
 		sets the description and counts the merge. Nothing is done if the model score of the evidence is below the "evidence_threshold"
-		of the configuration. It calls no model: the description is already computed.
+		of the configuration. When the description changes, the node is indexed again. The description is already computed: the only
+		model it calls is the embedding model, when the description changes and before the graph is changed, so that a failure changes
+		nothing.
 
 		With an "evidence_top_k", the evidence itself may not be kept, if it is not among the K items with the highest score, but the
 		merge is done anyway: the top K limits what is kept as proof, not what is learnt.
@@ -532,6 +617,10 @@ class EvidenceGraph(Agentic):
 			return False
 
 		data = ntx.nodes[id]
+		description_changes = data['description'] != description
+
+		if description_changes:
+			embeddings = self._embed([description])		# Before changing the graph: if it fails, nothing has changed.
 
 		self._append_evidence_within_top_k(data['evidence'], evidence)		# The merge goes on even if this evidence is not kept.
 
@@ -540,6 +629,9 @@ class EvidenceGraph(Agentic):
 
 		data['description'] = description
 		data['merges'] += 1
+
+		if description_changes:
+			self._upsert_nodes([id], [description], embeddings)
 
 		return True
 
@@ -616,6 +708,299 @@ class EvidenceGraph(Agentic):
 		return True
 
 
+	def index_node(self, id):
+		""" Adds the node id to the index of the search, or replaces it if it is already there. Its description is embedded, and its
+		type and the first level of its type are kept to filter the search.
+
+		Args:
+			id (str): the id of the node, `type|name`.
+
+		Raises:
+			ValueError: if the node does not exist.
+		"""
+
+		ntx = self._graph.networkx
+
+		if id not in ntx:
+			raise ValueError('Node "%s" cannot be indexed: it does not exist.' % id)
+
+		self._index_nodes([id])
+
+
+	def search_candidates(self, paragraph, type):
+		""" Returns the top N known nodes that could be the one a mention of the given type refers to: those whose description is the
+		closest to the paragraph of the mention, among the nodes that the "search_type" of the configuration allows for its type.
+
+		Args:
+			paragraph (str): the paragraph where the mention is.
+			type (str): the type of the mention, a type of entity of the ontology.
+
+		Returns:
+			(list): the candidates, from the closest to the farthest, as dicts with the `id` of the node and its cosine `distance` to the
+				paragraph (0 is identical, 2 is opposite).
+		"""
+
+		embeddings = self._embed([paragraph])
+		search_filter = self._build_type_filter(type)
+
+		result = self._working_collection.query(query_embeddings = embeddings, n_results = self._search_top_n, where = search_filter,
+												include = ['distances'])
+
+		ids = result['ids'][0]			# The result has one list per query embedding: there is only one.
+		distances = result['distances'][0]
+
+		candidates = []
+		for id, distance in zip(ids, distances):
+			candidate = {'id': id, 'distance': distance}
+			candidates.append(candidate)
+
+		return candidates
+
+
+	def _index_nodes(self, ids):
+		""" Adds the nodes ids to the working collection, or replaces them, embedding their descriptions in batches. """
+
+		for start in range(0, len(ids), INDEX_BATCH_SIZE):
+			batch = ids[start:start + INDEX_BATCH_SIZE]
+			self._index_batch(batch)
+
+
+	def _index_batch(self, ids):
+		""" Adds the nodes ids to the working collection, or replaces them, embedding their descriptions at once. """
+
+		ntx = self._graph.networkx
+
+		descriptions = []
+		for id in ids:
+			description = ntx.nodes[id]['description']
+			descriptions.append(description)
+
+		embeddings = self._embed(descriptions)
+
+		self._upsert_nodes(ids, descriptions, embeddings)
+
+
+	def _upsert_nodes(self, ids, descriptions, embeddings):
+		""" Adds the nodes ids to the working collection, or replaces them, with their descriptions and their embeddings, already
+		computed. Their type and the first level of their type are kept to filter the search.
+		"""
+
+		metadatas = []
+		for id in ids:
+			node_type = AgenticGraph.parent_of(id)
+			root = id.split('|')[0]
+			metadata = {'type': node_type, 'root': root}
+			metadatas.append(metadata)
+
+		self._working_collection.upsert(ids = ids, embeddings = embeddings, documents = descriptions, metadatas = metadatas)
+
+
+	def _build_type_filter(self, type):
+		""" Returns the filter of the search (a "where" of ChromaDB) for a mention of the given type, as the "search_type" of the
+		configuration says, or None to search every node.
+		"""
+
+		if self._search_type == SearchType.ROOT:
+			root = type.split('|')[0]
+			search_filter = {'root': root}
+			return search_filter
+
+		if self._search_type == SearchType.COMPATIBLE:
+			compatible_types = self._find_compatible_types(type)
+			search_filter = {'type': {'$in': compatible_types}}
+			return search_filter
+
+		return None
+
+
+	def _find_compatible_types(self, type):
+		""" Returns the types compatible with the given type: itself, its ancestors (from the type) and its descendants (from the
+		ontology). A type that is not in the ontology has no descendants.
+		"""
+
+		compatible_types = []
+
+		ancestor = type
+		while ancestor is not None:
+			compatible_types.append(ancestor)
+			ancestor = AgenticGraph.parent_of(ancestor)
+
+		concepts = self._ontology._graph.networkx.nodes
+
+		for concept in concepts:
+			is_descendant = concept != type and AgenticGraph.descends_from(concept, type)
+			if is_descendant:
+				compatible_types.append(concept)
+
+		return compatible_types
+
+
+	def _create_working_collection(self):
+		""" Creates the in-memory collection where the nodes are indexed and searched. It has no embedding function (the
+		EvidenceGraph computes the embeddings) and uses the cosine distance.
+		"""
+
+		import chromadb
+
+		self._working_client = chromadb.EphemeralClient()
+		name = 'evidence-graph-%s' % uuid.uuid4().hex			# Ephemeral clients share their collections in a process.
+		configuration = {'hnsw': {'space': 'cosine'}}
+
+		self._working_collection = self._working_client.create_collection(name, embedding_function = None, configuration = configuration)
+
+
+	def _fill_working_collection(self, from_pickle):
+		""" Fills the working collection when the graph is loaded. A graph built from the initial files is indexed. A graph loaded
+		from its pickle gets its persisted index, which is checked against it, unless there is none or it was built with another
+		embedding model: then every node is indexed again and a message is logged.
+		"""
+
+		node_list = list(self._graph.networkx.nodes)
+
+		if not from_pickle:
+			self._index_nodes(node_list)
+			return
+
+		path = self._get_index_path()
+		persisted = self._open_persisted_collection(path)
+
+		if persisted is None:
+			self.log_message('EvidenceGraph "%s" has no index in "%s": every node is indexed.' % (self.name, path))
+			self._index_nodes(node_list)
+			return
+
+		persisted_model = persisted.metadata['embedding_model']
+		model = self._get_embedding_model_name()
+
+		if persisted_model != model:
+			self.log_message('The index of EvidenceGraph "%s" was built with the embedding model "%s", not "%s": every node is indexed.'
+							 % (self.name, persisted_model, model))
+			self._index_nodes(node_list)
+			return
+
+		self._copy_collection(persisted, self._working_collection)
+		self._check_working_collection(path)
+
+
+	def _open_persisted_collection(self, path):
+		""" Returns the persisted collection of the index in path, or None if there is none. """
+
+		if not os.path.isdir(path):
+			return None
+
+		import chromadb
+
+		client = chromadb.PersistentClient(path = path)
+		names = [collection.name for collection in client.list_collections()]
+
+		if INDEX_COLLECTION not in names:
+			return None
+
+		collection = client.get_collection(INDEX_COLLECTION)
+
+		return collection
+
+
+	def _check_working_collection(self, path):
+		""" Raises a ValueError if the working collection, just loaded from path, does not have the nodes of the graph with their
+		descriptions. The graph and its index are saved together, so a difference is a symptom of a deeper problem.
+		"""
+
+		content = self._working_collection.get(include = ['documents'])
+		indexed = dict(zip(content['ids'], content['documents']))
+		graph_ids = set(self._graph.networkx.nodes)
+		indexed_ids = set(indexed)
+
+		missing = sorted(graph_ids - indexed_ids)
+		unknown = sorted(indexed_ids - graph_ids)
+		different = self._find_nodes_with_another_description(indexed)
+
+		matches = not missing and not unknown and not different
+
+		if not matches:
+			raise ValueError('The index in "%s" does not match the graph (nodes missing: %s, unknown: %s, with another description: '
+							 '%s). Delete the directory of the index to build it again.' % (path, missing, unknown, different))
+
+
+	def _find_nodes_with_another_description(self, indexed):
+		""" Returns the sorted ids of the nodes of the graph whose description is not the one in indexed (a dict of id: description). """
+
+		ntx = self._graph.networkx
+
+		different = []
+		for id, description in indexed.items():
+			if id in ntx and ntx.nodes[id]['description'] != description:
+				different.append(id)
+
+		return sorted(different)
+
+
+	def _save_index(self):
+		""" Saves the working collection in the directory of the index, replacing what was there, with the name of the embedding
+		model in its metadata.
+		"""
+
+		import chromadb
+
+		path = self._get_index_path()
+		client = chromadb.PersistentClient(path = path)
+		names = [collection.name for collection in client.list_collections()]
+
+		if INDEX_COLLECTION in names:
+			client.delete_collection(INDEX_COLLECTION)
+
+		configuration = {'hnsw': {'space': 'cosine'}}
+		model = self._get_embedding_model_name()
+		metadata = {'embedding_model': model}
+		persisted = client.create_collection(INDEX_COLLECTION, embedding_function = None, configuration = configuration, metadata = metadata)
+
+		self._copy_collection(self._working_collection, persisted)
+
+
+	def _copy_collection(self, source, target):
+		""" Copies every document of source, with its embedding, into target, in batches. """
+
+		content = source.get(include = ['embeddings', 'documents', 'metadatas'])
+		ids = content['ids']
+
+		for start in range(0, len(ids), INDEX_BATCH_SIZE):
+			end = start + INDEX_BATCH_SIZE
+			batch_ids = ids[start:end]
+			batch_embeddings = content['embeddings'][start:end]
+			batch_documents = content['documents'][start:end]
+			batch_metadatas = content['metadatas'][start:end]
+			target.add(ids = batch_ids, embeddings = batch_embeddings, documents = batch_documents, metadatas = batch_metadatas)
+
+
+	def _delete_working_collection(self):
+		""" Deletes the working collection from the in-memory client, which is shared by the process. """
+
+		if self._working_collection is None:
+			return
+
+		self._working_client.delete_collection(self._working_collection.name)
+
+
+	def _get_index_path(self):
+		""" Returns the directory of the index, next to the pickle of the graph and named after it (graphs/e_graph.pickle ->
+		graphs/e_graph_index).
+		"""
+
+		base, _ = os.path.splitext(self._fname)
+		path = base + '_index'
+
+		return path
+
+
+	def _get_embedding_model_name(self):
+		""" Returns the name of the embedding model kept with the index: the one in the configuration, or "default". """
+
+		if self._embedding_model is None:
+			return 'default'
+
+		return self._embedding_model
+
+
 	def _find_edge_key(self, src, relation, dst):
 		""" Returns the key in the graph of the edge from src to dst with the given relation, or None if there is none. """
 
@@ -666,6 +1051,43 @@ class EvidenceGraph(Agentic):
 		""" Returns the model score of an item of evidence. """
 
 		return evidence['model_confidence_score']
+
+
+	def _embed(self, texts):
+		""" Returns the embeddings of a list of texts (a list of vectors, in the same order), computed with the embedding model of the
+		configuration: the local model of ChromaDB if it is None, or that model through litellm otherwise.
+		"""
+
+		if self._embedding_model is None:
+			embeddings = self._embed_with_default_model(texts)
+			return embeddings
+
+		import litellm
+
+		response = litellm.embedding(model = self._embedding_model, input = texts)
+		embeddings = [item['embedding'] for item in response.data]
+
+		return embeddings
+
+
+	def _embed_with_default_model(self, texts):
+		""" Returns the embeddings of a list of texts computed with the local model of ChromaDB. """
+
+		default_embedder = self._get_or_create_default_embedder()
+		embeddings = default_embedder(texts)
+
+		return embeddings
+
+
+	def _get_or_create_default_embedder(self):
+		""" Returns the local model of ChromaDB, creating it the first time it is needed (it is downloaded on its first use). """
+
+		if self._default_embedder is None:
+			from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2
+
+			self._default_embedder = ONNXMiniLM_L6_V2()
+
+		return self._default_embedder
 
 
 	def _connect_downstream(self):
@@ -783,7 +1205,16 @@ class EvidenceGraph(Agentic):
 			with open(self._fname, 'wb') as f:
 				pickle.dump(ntx, f)
 
+			if self._working_collection is not None:
+				self._save_index()
+
 		self._graph	= None
+
+		self._delete_working_collection()
+
+		self._default_embedder = None
+		self._working_client = None
+		self._working_collection = None
 
 		self._formalizer = None
 		self._ontology = None

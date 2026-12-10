@@ -1,13 +1,17 @@
+import copy
 import pickle
+import shutil
+import zlib
 from unittest.mock import Mock
 
+import chromadb
 import pandas as pd
 import pytest
 from mercury.graph.evidence.agentic import AgenticRunFailed
 
 from mercury.graph.evidence import AgenticGraph, EvidenceGraph
 from mercury.graph.evidence.agentic import AgenticRunInvalidRequest
-from mercury.graph.evidence.evidence_graph import NodeStatus
+from mercury.graph.evidence.evidence_graph import NodeStatus, SearchType
 
 
 class Downstream:
@@ -21,6 +25,43 @@ class Downstream:
 def _agentics(sources = 'source'):
 	"""Returns a minimal complete downstream configuration."""
 	return {'formalizer': 'main', 'id_nodes': 'nodes', 'id_edges': 'edges', 'is_same': 'same', 'sources': sources}
+
+
+_REAL_EMBED = EvidenceGraph._embed		# Kept before the fixture fake_embed replaces it, to test it.
+
+
+def _fake_embed(texts):
+	"""Returns embeddings without a model: every word adds 1 to one of 64 positions, so texts that share words are close. It uses
+	crc32 because hash() changes between runs of Python."""
+	embeddings = []
+	for text in texts:
+		vector = [0.0] * 64
+		for word in text.lower().split():
+			position = zlib.crc32(word.strip('.,').encode()) % 64
+			vector[position] += 1.0
+		embeddings.append(vector)
+	return embeddings
+
+
+class _FakeEmbed:
+	"""Stands in for EvidenceGraph._embed (see _fake_embed) and records the texts it embeds."""
+
+	def __init__(self):
+		self.texts = []
+
+	def __call__(self, texts):
+		self.texts.extend(texts)
+		embeddings = _fake_embed(texts)
+		return embeddings
+
+
+@pytest.fixture(autouse = True)
+def fake_embed(monkeypatch):
+	"""Replaces the embedding model of the EvidenceGraph in every test (no model download, no network) and returns the fake, to
+	check what it embeds."""
+	fake = _FakeEmbed()
+	monkeypatch.setattr(EvidenceGraph, '_embed', fake)
+	return fake
 
 
 def _connected_graph(schema = 'graph', persistence = None, sources = 'source', ontology = None, logger = None, **extra_args):
@@ -241,7 +282,7 @@ def _csv(directory, name, rows):
 
 def _school_ontology(directory):
 	"""Returns a ready ontology of persons, students, projects and schools, with relationships between them."""
-	entities = ['person', 'person|student', 'person|teacher', 'project', 'organization', 'organization|school']
+	entities = ['person', 'person|student', 'person|student|graduate', 'person|teacher', 'project', 'organization', 'organization|school']
 	relations = [('works_on', 'person', 'project'), ('works_on|leads', 'person', 'project'), ('teaches_at', 'person|teacher', 'organization|school')]
 	ontology = AgenticGraph(schema = 'ontology', extra_args = {
 		'nodes': _csv(directory, 'entities', [{'id': i, 'definition': 'A %s.' % i} for i in entities]),
@@ -280,13 +321,13 @@ def test_evidence_graph_ignores_its_initial_graph_when_there_is_a_pickle(tmp_pat
 	assert graph._graph.networkx.number_of_nodes() == 0
 
 
-def _loaded_graph(directory, nodes, edges = None, persistence = None):
-	"""Returns an EvidenceGraph piloted until its graph is loaded, whose initial graph has the given node rows (dicts) and (src, dst,
-	relation, id) edges, if any."""
+def _loaded_graph(directory, nodes, edges = None, persistence = None, logger = None, **settings):
+	"""Returns an EvidenceGraph with the given settings, piloted until its graph is loaded, whose initial graph has the given node
+	rows (dicts) and (src, dst, relation, id) edges, if any."""
 	initial = {'initial_nodes': _csv(directory, 'initial_nodes', nodes)}
 	if edges is not None:
 		initial['initial_edges'] = _csv(directory, 'initial_edges', [{'src': s, 'dst': d, 'relation': r, 'id': i} for s, d, r, i in edges])
-	graph, _, _ = _connected_graph(schema = 'loaded', persistence = persistence, **initial)
+	graph, _, _ = _connected_graph(schema = 'loaded', persistence = persistence, logger = logger, **initial, **settings)
 	graph.pilot(graph.states.READY.value, just_once = True)
 	return graph
 
@@ -353,13 +394,27 @@ def test_evidence_graph_builds_an_item_of_evidence():
 
 
 def test_evidence_graph_reads_its_default_settings():
-	"""Without settings, every node and every evidence is stored and there is no limit of evidence."""
+	"""Without settings, every node and every evidence is stored, there is no limit of evidence, and the search uses the default
+	model of ChromaDB, the root of the type of the mention and a top 10."""
 	graph = _empty_graph()
 
 	assert graph.meta['state'] == graph.states.GRAPH_LOADED_OK.value
 	assert graph._create_threshold == 0
 	assert graph._evidence_threshold == 0
 	assert graph._evidence_top_k is None
+	assert graph._embedding_model is None
+	assert graph._search_type == SearchType.ROOT
+	assert graph._search_top_n == 10
+
+
+def test_evidence_graph_reads_its_search_settings():
+	"""The embedding model, the type of search and the top N are read from the configuration."""
+	graph = _empty_graph(embedding_model = 'openai/text-embedding-3-small', search_type = 'compatible', search_top_n = 5)
+
+	assert graph.meta['state'] == graph.states.GRAPH_LOADED_OK.value
+	assert graph._embedding_model == 'openai/text-embedding-3-small'
+	assert graph._search_type == SearchType.COMPATIBLE
+	assert graph._search_top_n == 5
 
 
 @pytest.mark.parametrize('value', [0, -1, 2.5, '10', True])
@@ -370,6 +425,247 @@ def test_evidence_graph_stops_on_an_invalid_top_k(value):
 
 	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
 	assert 'evidence_top_k' in logger[-1]['error']
+
+
+@pytest.mark.parametrize('value', ['', 1, ['x']])
+def test_evidence_graph_stops_on_an_invalid_embedding_model(value):
+	"""An embedding model that is not a name is logged and stops the EvidenceGraph in an error state."""
+	logger = []
+	graph = _empty_graph(logger = logger, embedding_model = value)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'embedding_model' in logger[-1]['error']
+
+
+@pytest.mark.parametrize('value', ['rot', 'ROOT', None, 1])
+def test_evidence_graph_stops_on_an_invalid_search_type(value):
+	"""A type of search that is not one of its values is logged and stops the EvidenceGraph in an error state."""
+	logger = []
+	graph = _empty_graph(logger = logger, search_type = value)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'search_type' in logger[-1]['error']
+
+
+@pytest.mark.parametrize('value', [0, -1, 2.5, '10', True, None])
+def test_evidence_graph_stops_on_an_invalid_top_n(value):
+	"""An invalid top N of the search is logged and stops the EvidenceGraph in an error state."""
+	logger = []
+	graph = _empty_graph(logger = logger, search_top_n = value)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'search_top_n' in logger[-1]['error']
+
+
+class _RecordingLitellmEmbedding:
+	"""Stands in for litellm.embedding: records its calls and returns one vector per text."""
+
+	def __init__(self):
+		self.calls = []
+
+	def __call__(self, model, input):
+		self.calls.append((model, input))
+		data = [{'embedding': [float(i), 1.0]} for i in range(len(input))]
+		return Mock(data = data)
+
+
+class _FakeDefaultModel:
+	"""Stands in for the local model of ChromaDB: counts how many times it is created and embeds a text as its length."""
+
+	created = 0
+
+	def __init__(self):
+		_FakeDefaultModel.created += 1
+
+	def __call__(self, texts):
+		embeddings = [[float(len(text))] for text in texts]
+		return embeddings
+
+
+def test_evidence_graph_embeds_with_litellm_when_a_model_is_named(monkeypatch):
+	"""With an embedding model in the configuration, the texts are embedded by that model through litellm."""
+	fake_embedding = _RecordingLitellmEmbedding()
+	monkeypatch.setattr('litellm.embedding', fake_embedding)
+	graph = _empty_graph(embedding_model = 'openai/text-embedding-3-small')
+
+	embeddings = _REAL_EMBED(graph, ['Ana leads Helios.', 'Helios is a solar car.'])
+
+	assert fake_embedding.calls == [('openai/text-embedding-3-small', ['Ana leads Helios.', 'Helios is a solar car.'])]
+	assert embeddings == [[0.0, 1.0], [1.0, 1.0]]
+
+
+def test_evidence_graph_embeds_with_the_default_model_created_once(monkeypatch):
+	"""Without an embedding model, the texts are embedded by the local model of ChromaDB, which is created only once."""
+	monkeypatch.setattr(_FakeDefaultModel, 'created', 0)
+	monkeypatch.setattr('chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2.ONNXMiniLM_L6_V2', _FakeDefaultModel)
+	graph = _empty_graph()
+
+	first = _REAL_EMBED(graph, ['Ana'])
+	second = _REAL_EMBED(graph, ['Helios'])
+
+	assert first == [[3.0]]
+	assert second == [[6.0]]
+	assert _FakeDefaultModel.created == 1
+
+
+def test_evidence_graph_creates_an_empty_working_collection():
+	"""When piloted, the EvidenceGraph has an empty collection for the search, with the cosine distance."""
+	graph = _empty_graph()
+
+	assert graph._working_collection.count() == 0
+	assert graph._working_collection.configuration_json['hnsw']['space'] == 'cosine'
+
+
+def test_evidence_graphs_do_not_share_their_working_collections():
+	"""Two EvidenceGraphs in the same process have different collections: what one indexes is not in the other."""
+	graph = _empty_graph()
+	other = _empty_graph()
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+
+	graph.index_node('person|student|Ana')
+
+	assert graph._working_collection.count() == 1
+	assert other._working_collection.count() == 0
+
+
+def test_evidence_graph_indexes_a_node():
+	"""A node is indexed with its id, its description, its embedding, its type and the first level of its type."""
+	graph = _empty_graph()
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+
+	graph.index_node('person|student|Ana')
+
+	document = graph._working_collection.get(ids = ['person|student|Ana'], include = ['documents', 'metadatas', 'embeddings'])
+	expected_embedding = _fake_embed(['Ana leads Helios.'])[0]
+	assert document['documents'] == ['Ana leads Helios.']
+	assert document['metadatas'] == [{'type': 'person|student', 'root': 'person'}]
+	assert list(document['embeddings'][0]) == pytest.approx(expected_embedding)
+
+
+def test_evidence_graph_indexes_a_node_again_when_its_description_changes():
+	"""Indexing a node again replaces its document: there is still one, with the new description and its embedding."""
+	graph = _empty_graph()
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+	graph.index_node('person|student|Ana')
+	graph.merge_node('person|student|Ana', 'Ana builds solar cars.', 'Ana', _evidence(1.0))
+
+	graph.index_node('person|student|Ana')
+
+	document = graph._working_collection.get(ids = ['person|student|Ana'], include = ['documents', 'embeddings'])
+	expected_embedding = _fake_embed(['Ana builds solar cars.'])[0]
+	assert graph._working_collection.count() == 1
+	assert document['documents'] == ['Ana builds solar cars.']
+	assert list(document['embeddings'][0]) == pytest.approx(expected_embedding)
+
+
+def test_evidence_graph_does_not_index_a_missing_node():
+	"""Indexing a node that is not in the graph is an error."""
+	graph = _empty_graph()
+
+	with pytest.raises(ValueError):
+		graph.index_node('person|student|Ana')
+
+
+class _FailingEmbed:
+	"""Stands in for EvidenceGraph._embed when the embedding model fails (e.g., the network is down)."""
+
+	def __call__(self, texts):
+		raise RuntimeError('The embedding model failed.')
+
+
+def _indexed_document(graph, id):
+	"""Returns the document of the node id in the working collection of graph, as a dict with its description and its embedding,
+	or None if it is not there."""
+	content = graph._working_collection.get(ids = [id], include = ['documents', 'embeddings'])
+	if content['ids'] == []:
+		return None
+	embedding = list(content['embeddings'][0])
+	document = {'description': content['documents'][0], 'embedding': embedding}
+	return document
+
+
+def test_evidence_graph_indexes_a_created_node():
+	"""A created node is in the index right away, with its description."""
+	graph = _empty_graph()
+
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+
+	document = _indexed_document(graph, 'person|student|Ana')
+	assert document['description'] == 'Ana leads Helios.'
+	assert document['embedding'] == pytest.approx(_fake_embed(['Ana leads Helios.'])[0])
+
+
+def test_evidence_graph_does_not_index_a_node_below_the_threshold(fake_embed):
+	"""A node that is not created because of its score is not in the index, and nothing is embedded."""
+	graph = _empty_graph(create_threshold = 0.5)
+
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(0.4))
+
+	assert _indexed_document(graph, 'person|student|Ana') is None
+	assert fake_embed.texts == []
+
+
+def test_evidence_graph_indexes_a_merged_node_again_when_its_description_changes():
+	"""After a merge that changes the description, the index has the new description and its embedding."""
+	graph = _empty_graph()
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+
+	graph.merge_node('person|student|Ana', 'Ana builds solar cars.', 'Ana', _evidence(1.0))
+
+	document = _indexed_document(graph, 'person|student|Ana')
+	assert document['description'] == 'Ana builds solar cars.'
+	assert document['embedding'] == pytest.approx(_fake_embed(['Ana builds solar cars.'])[0])
+
+
+def test_evidence_graph_does_not_embed_a_merge_that_keeps_the_description(fake_embed):
+	"""A merge that keeps the description embeds nothing."""
+	graph = _empty_graph()
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+	fake_embed.texts.clear()
+
+	graph.merge_node('person|student|Ana', 'Ana leads Helios.', 'Ana García', _evidence(1.0))
+
+	assert fake_embed.texts == []
+
+
+def test_evidence_graph_does_not_index_a_merge_below_the_threshold(fake_embed):
+	"""A merge below the "evidence_threshold" leaves the index as it was and embeds nothing."""
+	graph = _empty_graph(evidence_threshold = 0.5)
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+	fake_embed.texts.clear()
+
+	graph.merge_node('person|student|Ana', 'Ana builds solar cars.', 'Ana', _evidence(0.4))
+
+	document = _indexed_document(graph, 'person|student|Ana')
+	assert document['description'] == 'Ana leads Helios.'
+	assert fake_embed.texts == []
+
+
+def test_evidence_graph_does_not_create_a_node_when_its_embedding_fails(monkeypatch):
+	"""If the embedding fails, the error is raised and the node is neither in the graph nor in the index."""
+	graph = _empty_graph()
+	monkeypatch.setattr(EvidenceGraph, '_embed', _FailingEmbed())
+
+	with pytest.raises(RuntimeError):
+		graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+
+	assert 'person|student|Ana' not in graph._graph.networkx
+	assert _indexed_document(graph, 'person|student|Ana') is None
+
+
+def test_evidence_graph_does_not_merge_a_node_when_its_embedding_fails(monkeypatch):
+	"""If the embedding fails, the error is raised and the node stays as it was: description, aliases, evidence and merges."""
+	graph = _empty_graph()
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+	before = copy.deepcopy(graph._graph.networkx.nodes['person|student|Ana'])
+	monkeypatch.setattr(EvidenceGraph, '_embed', _FailingEmbed())
+
+	with pytest.raises(RuntimeError):
+		graph.merge_node('person|student|Ana', 'Ana builds solar cars.', 'Ana García', _evidence(0.9))
+
+	document = _indexed_document(graph, 'person|student|Ana')
+	assert graph._graph.networkx.nodes['person|student|Ana'] == before
+	assert document['description'] == 'Ana leads Helios.'
 
 
 def test_evidence_graph_creates_a_node():
@@ -581,8 +877,292 @@ def test_evidence_graph_persists_the_nodes_and_edges_it_creates_and_merges(tmp_p
 
 	reloaded = _empty_graph(persistence = {'path': str(path)})
 
+	assert reloaded.meta['state'] == reloaded.states.GRAPH_LOADED_OK.value
 	assert dict(reloaded._graph.networkx.nodes(data = True)) == nodes
 	assert list(reloaded._graph.networkx.edges(keys = True, data = True)) == edges
+
+
+_SCHOOL_NODES = [{'id': 'person|student|Noah', 'description': 'A student.'}, {'id': 'project|Helios', 'description': 'A project.'}]
+
+
+def _read_pickle(path):
+	"""Returns the NetworkX graph saved in the pickle path."""
+	with open(path, 'rb') as f:
+		ntx = pickle.load(f)
+	return ntx
+
+
+def _write_pickle(path, ntx):
+	"""Saves the NetworkX graph ntx in the pickle path."""
+	with open(path, 'wb') as f:
+		pickle.dump(ntx, f)
+
+
+def _saved_graph(directory):
+	"""Builds an EvidenceGraph from _SCHOOL_NODES, closes it saving its graph and index, and returns the path of its pickle."""
+	path = directory / 'graphs' / 'e_graph.pickle'
+	graph = _loaded_graph(directory, _SCHOOL_NODES, persistence = path)
+	graph.close(True)
+	return path
+
+
+def _indexed_ids(graph):
+	"""Returns the sorted ids of the working collection of graph."""
+	ids = graph._working_collection.get()['ids']
+	return sorted(ids)
+
+
+def test_evidence_graph_indexes_its_initial_graph(tmp_path):
+	"""When piloted from the initial files, every node is in the index."""
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES)
+
+	assert _indexed_ids(graph) == ['person|student|Noah', 'project|Helios']
+
+
+def test_evidence_graph_saves_its_index_next_to_its_pickle(tmp_path):
+	"""Closing and saving the graph saves its index in <pickle>_index, with every node and the name of the embedding model."""
+	_saved_graph(tmp_path)
+
+	client = chromadb.PersistentClient(path = str(tmp_path / 'graphs' / 'e_graph_index'))
+	persisted = client.get_collection('nodes')
+	assert sorted(persisted.get()['ids']) == ['person|student|Noah', 'project|Helios']
+	assert persisted.metadata == {'embedding_model': 'default'}
+
+
+def test_evidence_graph_loads_its_index_without_embedding_again(tmp_path, fake_embed):
+	"""After a close and a reload, the index has the same documents and embeddings, and nothing is embedded again."""
+	path = _saved_graph(tmp_path)
+	fake_embed.texts.clear()
+
+	reloaded = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path)
+
+	document = reloaded._working_collection.get(ids = ['project|Helios'], include = ['documents', 'embeddings'])
+	expected_embedding = _fake_embed(['A project.'])[0]
+	assert reloaded.meta['state'] == reloaded.states.GRAPH_LOADED_OK.value
+	assert _indexed_ids(reloaded) == ['person|student|Noah', 'project|Helios']
+	assert document['documents'] == ['A project.']
+	assert list(document['embeddings'][0]) == pytest.approx(expected_embedding)
+	assert fake_embed.texts == []
+
+
+def test_evidence_graph_does_not_save_its_index_when_the_graph_is_not_saved(tmp_path):
+	"""Closing without saving the graph does not save its index either."""
+	path = tmp_path / 'graphs' / 'e_graph.pickle'
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path)
+
+	graph.close(False)
+
+	assert not (tmp_path / 'graphs' / 'e_graph_index').exists()
+
+
+def test_evidence_graph_without_persistence_does_not_save_its_index(tmp_path):
+	"""Without persistence, closing does not create any directory of an index."""
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES)
+
+	graph.close(True)
+
+	assert list(tmp_path.rglob('*_index')) == []
+
+
+def test_evidence_graph_ignores_an_index_of_another_graph(tmp_path):
+	"""When the pickle is deleted and an old index is left, the graph is built from the initial files and so is its index."""
+	path = _saved_graph(tmp_path)
+	path.unlink()
+
+	graph = _loaded_graph(tmp_path, [{'id': 'person|teacher|Elena', 'description': 'A teacher.'}], persistence = path)
+
+	assert graph.meta['state'] == graph.states.GRAPH_LOADED_OK.value
+	assert _indexed_ids(graph) == ['person|teacher|Elena']
+
+
+def test_evidence_graph_stops_when_its_index_lacks_a_node(tmp_path):
+	"""A node of the pickle that is not in the index stops the EvidenceGraph, naming the node and the directory of the index."""
+	path = _saved_graph(tmp_path)
+	ntx = _read_pickle(path)
+	ntx.add_node('person|teacher|Elena', description = 'A teacher.')
+	_write_pickle(path, ntx)
+	logger = []
+
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path, logger = logger)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'person|teacher|Elena' in logger[-1]['error']
+	assert 'e_graph_index' in logger[-1]['error']
+
+
+def test_evidence_graph_stops_when_its_index_has_an_unknown_node(tmp_path):
+	"""A node of the index that is not in the pickle stops the EvidenceGraph, naming the node and the directory of the index."""
+	path = _saved_graph(tmp_path)
+	ntx = _read_pickle(path)
+	ntx.remove_node('project|Helios')
+	_write_pickle(path, ntx)
+	logger = []
+
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path, logger = logger)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'project|Helios' in logger[-1]['error']
+	assert 'e_graph_index' in logger[-1]['error']
+
+
+def test_evidence_graph_stops_when_its_index_has_another_description(tmp_path):
+	"""A node whose description in the index is not the one in the pickle stops the EvidenceGraph, naming the node and the
+	directory of the index."""
+	path = _saved_graph(tmp_path)
+	ntx = _read_pickle(path)
+	ntx.nodes['project|Helios']['description'] = 'A solar car.'
+	_write_pickle(path, ntx)
+	logger = []
+
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path, logger = logger)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'project|Helios' in logger[-1]['error']
+	assert 'e_graph_index' in logger[-1]['error']
+
+
+def test_evidence_graph_rebuilds_its_index_when_it_is_missing(tmp_path, fake_embed):
+	"""With a pickle and no directory of the index, every node is indexed and a message is logged."""
+	path = _saved_graph(tmp_path)
+	shutil.rmtree(tmp_path / 'graphs' / 'e_graph_index')
+	fake_embed.texts.clear()
+	logger = []
+
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path, logger = logger)
+
+	assert graph.meta['state'] == graph.states.GRAPH_LOADED_OK.value
+	assert _indexed_ids(graph) == ['person|student|Noah', 'project|Helios']
+	assert sorted(fake_embed.texts) == ['A project.', 'A student.']
+	assert 'e_graph_index' in logger[-1]['message']
+
+
+def test_evidence_graph_indexes_again_with_another_embedding_model(tmp_path, fake_embed):
+	"""Reloading with another embedding model embeds every node again and logs a message that names both models."""
+	path = _saved_graph(tmp_path)
+	fake_embed.texts.clear()
+	logger = []
+
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path, logger = logger, embedding_model = 'openai/text-embedding-3-small')
+
+	assert graph.meta['state'] == graph.states.GRAPH_LOADED_OK.value
+	assert _indexed_ids(graph) == ['person|student|Noah', 'project|Helios']
+	assert sorted(fake_embed.texts) == ['A project.', 'A student.']
+	assert 'default' in logger[-1]['message']
+	assert 'openai/text-embedding-3-small' in logger[-1]['message']
+
+
+def test_evidence_graph_deletes_its_working_collection_on_close():
+	"""After a close, the working collection no longer exists in the in-memory client, which is shared by the process."""
+	graph = _empty_graph()
+	client = graph._working_client
+	name = graph._working_collection.name
+
+	graph.close(False)
+
+	names = [collection.name for collection in client.list_collections()]
+	assert name not in names
+
+
+_SEARCH_NODES = {
+	'person|Ana': 'Ana volunteers at the science fair.',
+	'person|student|Noah': 'Noah builds solar cars.',
+	'person|student|graduate|Mia': 'Mia graduated in physics.',
+	'person|teacher|Elena': 'Elena teaches chemistry.',
+	'project|Helios': 'Helios is a solar car.'
+}
+
+
+def _searchable_graph(directory, **settings):
+	"""Returns an EvidenceGraph with the given settings and the school ontology, piloted until it is ready, with the nodes of
+	_SEARCH_NODES."""
+	graph, _, _ = _connected_graph(schema = 'searchable', ontology = _school_ontology(directory), **settings)
+	graph.pilot(graph.states.READY.value)
+	for id, description in _SEARCH_NODES.items():
+		mention = id.split('|')[-1]
+		graph.create_node(id, description, mention, _evidence(1.0))
+	return graph
+
+
+def _candidate_ids(candidates):
+	"""Returns the sorted ids of a list of candidates."""
+	ids = [candidate['id'] for candidate in candidates]
+	return sorted(ids)
+
+
+def test_evidence_graph_finds_the_node_of_a_paragraph(tmp_path):
+	"""The first candidate of a paragraph is the node whose description shares its words."""
+	graph = _searchable_graph(tmp_path)
+
+	candidates = graph.search_candidates('Noah builds solar cars for the fair.', 'person|student')
+
+	assert candidates[0]['id'] == 'person|student|Noah'
+
+
+def test_evidence_graph_returns_candidates_sorted_by_distance(tmp_path):
+	"""Every candidate has the id of a node and its distance, from the closest to the farthest."""
+	graph = _searchable_graph(tmp_path)
+
+	candidates = graph.search_candidates('Noah builds solar cars for the fair.', 'person|student')
+
+	distances = [candidate['distance'] for candidate in candidates]
+	assert all(set(candidate) == {'id', 'distance'} for candidate in candidates)
+	assert distances == sorted(distances)
+
+
+def test_evidence_graph_returns_at_most_the_top_n_candidates(tmp_path):
+	"""With a "search_top_n" of 2 and more nodes of a compatible type, there are 2 candidates."""
+	graph = _searchable_graph(tmp_path, search_top_n = 2)
+
+	candidates = graph.search_candidates('Noah builds solar cars for the fair.', 'person|student')
+
+	assert len(candidates) == 2
+
+
+def test_evidence_graph_finds_a_created_node_right_away(tmp_path):
+	"""A node created with create_node is a candidate in the next search."""
+	graph = _searchable_graph(tmp_path)
+	graph.create_node('person|Lea', 'Lea paints murals.', 'Lea', _evidence(1.0))
+
+	candidates = graph.search_candidates('Lea paints murals in town.', 'person')
+
+	assert candidates[0]['id'] == 'person|Lea'
+
+
+def test_evidence_graph_searches_the_root_of_the_type(tmp_path):
+	"""With "root", a mention of a student finds every person, including the sibling teacher, and no project."""
+	graph = _searchable_graph(tmp_path, search_type = 'root')
+
+	candidates = graph.search_candidates('Noah builds solar cars for the fair.', 'person|student')
+
+	assert _candidate_ids(candidates) == ['person|Ana', 'person|student|Noah', 'person|student|graduate|Mia', 'person|teacher|Elena']
+
+
+def test_evidence_graph_searches_the_compatible_types(tmp_path):
+	"""With "compatible", a mention of a student finds persons, students and graduates (its ancestor, its type and its descendant),
+	but not the sibling teacher nor a project."""
+	graph = _searchable_graph(tmp_path, search_type = 'compatible')
+
+	candidates = graph.search_candidates('Noah builds solar cars for the fair.', 'person|student')
+
+	assert _candidate_ids(candidates) == ['person|Ana', 'person|student|Noah', 'person|student|graduate|Mia']
+
+
+def test_evidence_graph_searches_every_node(tmp_path):
+	"""With "all", a mention finds the nodes of every type."""
+	graph = _searchable_graph(tmp_path, search_type = 'all')
+
+	candidates = graph.search_candidates('Noah builds solar cars for the fair.', 'person|student')
+
+	assert _candidate_ids(candidates) == sorted(_SEARCH_NODES)
+
+
+def test_evidence_graph_finds_no_candidates_in_an_empty_graph():
+	"""An empty graph has no candidates, and searching it is not an error."""
+	graph = _empty_graph()
+
+	candidates = graph.search_candidates('Noah builds solar cars.', 'person|student')
+
+	assert candidates == []
 
 
 # if __name__ == "__main__":
