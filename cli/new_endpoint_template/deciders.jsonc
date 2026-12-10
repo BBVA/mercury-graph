@@ -19,7 +19,7 @@
 		"class_name": "XNodesGl2Decider",
 
 		// In case the Decider is a custom Agentic, you must provide the path to the Python file that contains the class.
-		// If the Decider is part of mecrury-graph, just leave it as null. You can define either absolute paths with 'path' or relative
+		// If the Decider is part of mercury-graph, just leave it as null. You can define either absolute paths with 'path' or relative
 		// to the project with '$path'.
 		"path": null,
 
@@ -76,6 +76,28 @@
 			"map_location": null,
 			"quantize": null,
 			"compile": null
+		},
+		"tools": []
+	},
+	// Unlike Laya, this is not commented out because it doesn't require any external library. But it will only work if you have a
+	// valid api key and you set the environment variable JEV_API_KEY to 'apikey_xxx' that is accepted by the JEV API and have
+	// https access to the url.
+	"MatchNodeJEV": {
+		"name": "MatchNodeJEV",
+		"class_name": "MatchNodeJevDecider",
+		"path": null,
+
+		"extra_args": {
+			"description": "This Decider decides whether a mention is a known instance using a remote JEV call.",
+
+			// The url of the JEV API.
+			"url": "https://api.typesafe.ai/v1/systemone",
+
+			// How to get the api key. Only method supported for now is from an environment variable named JEV_API_KEY.
+			"api_key_storage": "env:JEV_API_KEY",
+
+			// The score (the probability of yes) from which the mention is the known instance.
+			"threshold": 0.5
 		},
 		"tools": []
 	}

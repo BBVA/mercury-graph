@@ -4,15 +4,16 @@ from mercury.graph.evidence import Decider, DeciderState
 from mercury.graph.evidence.agentic import AgenticRunInvalidRequest, AgenticRunInvalidState
 
 
-class MatchNodeLayaPrompter:
-	""" Creates what Laya is asked to answer `match_node`: the state (its input, a JSON object) and the question about it.
+class MatchNodeSystemOnePrompter:
+	""" This class handles the conversion of arguments for a `match_node` question using the System One API shared by JEV, Laya and
+	possibly other models.
 
-	[`MatchNodeLayaDecider`][mercury.graph.evidence.deciders.MatchNodeLayaDecider] asks the model with it, and so must the data a
-	Laya model is fine-tuned on, so that the model is trained on the same input it is asked.
+	[`MatchNodeLayaDecider`][mercury.graph.evidence.deciders.MatchNodeLayaDecider] and
+	[`MatchNodeJevDecider`][mercury.graph.evidence.deciders.MatchNodeJevDecider] both use this class to formulate the question.
 
 	The state has the known instance (`id`, `description` and `names`, if any), the mention (`mention`, `type`, the
 	`type_definition` and `texts`, if any) and the `context` of the question, if any, in that order: if the state does not fit the
-	model, Laya cuts it from the end, so the context and then the texts are cut first. The question `same` asks for the probability
+	model cuts it from the end, so the context and then the texts are cut first. The question `same` asks for the probability
 	that the mention is the known instance.
 	"""
 
@@ -61,7 +62,7 @@ class MatchNodeLayaDecider(Decider):
 	instance.
 
 	Laya answers a yes/no question about a state (its input, a JSON object) with the probability of "yes". The state and the question
-	are created by [`MatchNodeLayaPrompter`][mercury.graph.evidence.deciders.MatchNodeLayaPrompter]. If the state does not fit the
+	are created by [`MatchNodeSystemOnePrompter`][mercury.graph.evidence.deciders.MatchNodeSystemOnePrompter]. If the state does not fit the
 	model, Laya cuts it from the end, and the cut is logged.
 
 	The answer is `{"score": <the probability of yes>, "same": score >= threshold}`.
@@ -121,8 +122,8 @@ class MatchNodeLayaDecider(Decider):
 	def _answer(self, arguments):
 		""" Returns the score and the decision of the model for the mention and the known instance of the arguments. """
 
-		laya_state = MatchNodeLayaPrompter.create_state(arguments)
-		result	   = self._model.predict(laya_state, MatchNodeLayaPrompter.QUESTIONS)
+		laya_state = MatchNodeSystemOnePrompter.create_state(arguments)
+		result	   = self._model.predict(laya_state, MatchNodeSystemOnePrompter.QUESTIONS)
 
 		self._log_cut(result)
 

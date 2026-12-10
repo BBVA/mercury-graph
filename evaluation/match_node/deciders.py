@@ -10,7 +10,7 @@ import os
 from typing import List
 
 from mercury.graph.evidence import Decider
-from mercury.graph.evidence.deciders import MatchNodeLayaDecider
+from mercury.graph.evidence.deciders import MatchNodeLayaDecider, MatchNodeJevDecider
 
 from data.match_node.dataset import name_of, words
 
@@ -53,6 +53,10 @@ def create(name: str, threshold: float, logger: List[dict]) -> Decider:
 
 	if name == 'names':
 		return NamesDecider('Names', {'threshold': threshold}, logger = logger)
+
+	if name == 'jev':
+		extra_args = {'url': 'https://api.typesafe.ai/v1/systemone', 'api_key_storage': 'env:JEV_API_KEY', 'threshold': threshold}
+		return MatchNodeJevDecider('Jev', extra_args, logger = logger)
 
 	if name.startswith('laya:'):
 		return create_local_laya(name, threshold, logger)

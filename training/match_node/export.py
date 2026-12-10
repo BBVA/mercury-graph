@@ -9,7 +9,7 @@ Every pair of the dataset is a row:
 
 	{"state": <the state of the pair>, "questions": {"same": ...}, "expected": {"same": <gold>}, "meta": {"mention_id": ..., "id": ...}}
 
-The state and the questions are those MatchNodeLayaDecider asks the model, created by MatchNodeLayaPrompter from the arguments the
+The state and the questions are those MatchNodeLayaDecider asks the model, created by MatchNodeSystemOnePrompter from the arguments the
 Formalizer gives the Decider (with the definition of the type of the mention), so that the model is trained on the same input it is
 asked. "meta" tells the pair of every row; Laya does not read it. The file is written by default in laya_data/ (which is not committed)
 as <dataset>.jsonl.
@@ -19,7 +19,7 @@ import argparse, json, os, sys
 from typing import List
 
 from mercury.graph.evidence import Decider, Formalizer
-from mercury.graph.evidence.deciders import MatchNodeLayaPrompter
+from mercury.graph.evidence.deciders import MatchNodeSystemOnePrompter
 
 from data.match_node.dataset import Dataset, build_formalizer, load_file
 
@@ -55,10 +55,10 @@ def create_row(formalizer: Formalizer, recorder: ArgumentsRecorder, mention: dic
 	arguments = {'mention': mention['mention'], 'node': candidate['node']}
 	formalizer.match_node(arguments)
 
-	state	 = MatchNodeLayaPrompter.create_state(recorder.arguments)
+	state	 = MatchNodeSystemOnePrompter.create_state(recorder.arguments)
 	expected = {'same': candidate['gold']}
 	meta	 = {'mention_id': mention['mention_id'], 'id': candidate['node']['id']}
-	row		 = {'state': state, 'questions': MatchNodeLayaPrompter.QUESTIONS, 'expected': expected, 'meta': meta}
+	row		 = {'state': state, 'questions': MatchNodeSystemOnePrompter.QUESTIONS, 'expected': expected, 'meta': meta}
 
 	return row
 

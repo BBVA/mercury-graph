@@ -28,7 +28,7 @@ the pair in `meta`:
  "meta": {"mention_id": "...", "id": "..."}}
 ```
 
-The state and the questions are created by `MatchNodeLayaPrompter` from the arguments the Formalizer gives the Decider (with the
+The state and the questions are created by `MatchNodeSystemOnePrompter` from the arguments the Formalizer gives the Decider (with the
 definition of the type of the mention), as when the Decider is run, so that the model is trained on the same input it is asked.
 
 ## Fine-tuning
