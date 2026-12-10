@@ -1,7 +1,9 @@
 import pickle
+import shutil
 import zlib
 from unittest.mock import Mock
 
+import chromadb
 import pandas as pd
 import pytest
 from mercury.graph.evidence.agentic import AgenticRunFailed
@@ -22,6 +24,43 @@ class Downstream:
 def _agentics(sources = 'source'):
 	"""Returns a minimal complete downstream configuration."""
 	return {'formalizer': 'main', 'id_nodes': 'nodes', 'id_edges': 'edges', 'is_same': 'same', 'sources': sources}
+
+
+_REAL_EMBED = EvidenceGraph._embed		# Kept before the fixture fake_embed replaces it, to test it.
+
+
+def _fake_embed(texts):
+	"""Returns embeddings without a model: every word adds 1 to one of 64 positions, so texts that share words are close. It uses
+	crc32 because hash() changes between runs of Python."""
+	embeddings = []
+	for text in texts:
+		vector = [0.0] * 64
+		for word in text.lower().split():
+			position = zlib.crc32(word.strip('.,').encode()) % 64
+			vector[position] += 1.0
+		embeddings.append(vector)
+	return embeddings
+
+
+class _FakeEmbed:
+	"""Stands in for EvidenceGraph._embed (see _fake_embed) and records the texts it embeds."""
+
+	def __init__(self):
+		self.texts = []
+
+	def __call__(self, texts):
+		self.texts.extend(texts)
+		embeddings = _fake_embed(texts)
+		return embeddings
+
+
+@pytest.fixture(autouse = True)
+def fake_embed(monkeypatch):
+	"""Replaces the embedding model of the EvidenceGraph in every test (no model download, no network) and returns the fake, to
+	check what it embeds."""
+	fake = _FakeEmbed()
+	monkeypatch.setattr(EvidenceGraph, '_embed', fake)
+	return fake
 
 
 def _connected_graph(schema = 'graph', persistence = None, sources = 'source', ontology = None, logger = None, **extra_args):
@@ -281,13 +320,13 @@ def test_evidence_graph_ignores_its_initial_graph_when_there_is_a_pickle(tmp_pat
 	assert graph._graph.networkx.number_of_nodes() == 0
 
 
-def _loaded_graph(directory, nodes, edges = None, persistence = None):
-	"""Returns an EvidenceGraph piloted until its graph is loaded, whose initial graph has the given node rows (dicts) and (src, dst,
-	relation, id) edges, if any."""
+def _loaded_graph(directory, nodes, edges = None, persistence = None, logger = None, **settings):
+	"""Returns an EvidenceGraph with the given settings, piloted until its graph is loaded, whose initial graph has the given node
+	rows (dicts) and (src, dst, relation, id) edges, if any."""
 	initial = {'initial_nodes': _csv(directory, 'initial_nodes', nodes)}
 	if edges is not None:
 		initial['initial_edges'] = _csv(directory, 'initial_edges', [{'src': s, 'dst': d, 'relation': r, 'id': i} for s, d, r, i in edges])
-	graph, _, _ = _connected_graph(schema = 'loaded', persistence = persistence, **initial)
+	graph, _, _ = _connected_graph(schema = 'loaded', persistence = persistence, logger = logger, **initial, **settings)
 	graph.pilot(graph.states.READY.value, just_once = True)
 	return graph
 
@@ -448,7 +487,7 @@ def test_evidence_graph_embeds_with_litellm_when_a_model_is_named(monkeypatch):
 	monkeypatch.setattr('litellm.embedding', fake_embedding)
 	graph = _empty_graph(embedding_model = 'openai/text-embedding-3-small')
 
-	embeddings = graph._embed(['Ana leads Helios.', 'Helios is a solar car.'])
+	embeddings = _REAL_EMBED(graph, ['Ana leads Helios.', 'Helios is a solar car.'])
 
 	assert fake_embedding.calls == [('openai/text-embedding-3-small', ['Ana leads Helios.', 'Helios is a solar car.'])]
 	assert embeddings == [[0.0, 1.0], [1.0, 1.0]]
@@ -460,66 +499,50 @@ def test_evidence_graph_embeds_with_the_default_model_created_once(monkeypatch):
 	monkeypatch.setattr('chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2.ONNXMiniLM_L6_V2', _FakeDefaultModel)
 	graph = _empty_graph()
 
-	first = graph._embed(['Ana'])
-	second = graph._embed(['Helios'])
+	first = _REAL_EMBED(graph, ['Ana'])
+	second = _REAL_EMBED(graph, ['Helios'])
 
 	assert first == [[3.0]]
 	assert second == [[6.0]]
 	assert _FakeDefaultModel.created == 1
 
 
-def _fake_embed(self, texts):
-	"""Stands in for EvidenceGraph._embed without a model: every word adds 1 to one of 64 positions, so texts that share words are
-	close. It uses crc32 because hash() changes between runs of Python."""
-	embeddings = []
-	for text in texts:
-		vector = [0.0] * 64
-		for word in text.lower().split():
-			position = zlib.crc32(word.strip('.,').encode()) % 64
-			vector[position] += 1.0
-		embeddings.append(vector)
-	return embeddings
-
-
 def test_evidence_graph_creates_an_empty_working_collection():
 	"""When piloted, the EvidenceGraph has an empty collection for the search, with the cosine distance."""
 	graph = _empty_graph()
 
-	assert graph._collection.count() == 0
-	assert graph._collection.configuration_json['hnsw']['space'] == 'cosine'
+	assert graph._working_collection.count() == 0
+	assert graph._working_collection.configuration_json['hnsw']['space'] == 'cosine'
 
 
-def test_evidence_graphs_do_not_share_their_working_collections(monkeypatch):
+def test_evidence_graphs_do_not_share_their_working_collections():
 	"""Two EvidenceGraphs in the same process have different collections: what one indexes is not in the other."""
-	monkeypatch.setattr(EvidenceGraph, '_embed', _fake_embed)
 	graph = _empty_graph()
 	other = _empty_graph()
 	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
 
 	graph.index_node('person|student|Ana')
 
-	assert graph._collection.count() == 1
-	assert other._collection.count() == 0
+	assert graph._working_collection.count() == 1
+	assert other._working_collection.count() == 0
 
 
-def test_evidence_graph_indexes_a_node(monkeypatch):
+def test_evidence_graph_indexes_a_node():
 	"""A node is indexed with its id, its description, its embedding, its type and the first level of its type."""
-	monkeypatch.setattr(EvidenceGraph, '_embed', _fake_embed)
 	graph = _empty_graph()
 	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
 
 	graph.index_node('person|student|Ana')
 
-	document = graph._collection.get(ids = ['person|student|Ana'], include = ['documents', 'metadatas', 'embeddings'])
-	expected_embedding = _fake_embed(graph, ['Ana leads Helios.'])[0]
+	document = graph._working_collection.get(ids = ['person|student|Ana'], include = ['documents', 'metadatas', 'embeddings'])
+	expected_embedding = _fake_embed(['Ana leads Helios.'])[0]
 	assert document['documents'] == ['Ana leads Helios.']
 	assert document['metadatas'] == [{'type': 'person|student', 'root': 'person'}]
 	assert list(document['embeddings'][0]) == pytest.approx(expected_embedding)
 
 
-def test_evidence_graph_indexes_a_node_again_when_its_description_changes(monkeypatch):
+def test_evidence_graph_indexes_a_node_again_when_its_description_changes():
 	"""Indexing a node again replaces its document: there is still one, with the new description and its embedding."""
-	monkeypatch.setattr(EvidenceGraph, '_embed', _fake_embed)
 	graph = _empty_graph()
 	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
 	graph.index_node('person|student|Ana')
@@ -527,9 +550,9 @@ def test_evidence_graph_indexes_a_node_again_when_its_description_changes(monkey
 
 	graph.index_node('person|student|Ana')
 
-	document = graph._collection.get(ids = ['person|student|Ana'], include = ['documents', 'embeddings'])
-	expected_embedding = _fake_embed(graph, ['Ana builds solar cars.'])[0]
-	assert graph._collection.count() == 1
+	document = graph._working_collection.get(ids = ['person|student|Ana'], include = ['documents', 'embeddings'])
+	expected_embedding = _fake_embed(['Ana builds solar cars.'])[0]
+	assert graph._working_collection.count() == 1
 	assert document['documents'] == ['Ana builds solar cars.']
 	assert list(document['embeddings'][0]) == pytest.approx(expected_embedding)
 
@@ -753,6 +776,187 @@ def test_evidence_graph_persists_the_nodes_and_edges_it_creates_and_merges(tmp_p
 
 	assert dict(reloaded._graph.networkx.nodes(data = True)) == nodes
 	assert list(reloaded._graph.networkx.edges(keys = True, data = True)) == edges
+
+
+_SCHOOL_NODES = [{'id': 'person|student|Noah', 'description': 'A student.'}, {'id': 'project|Helios', 'description': 'A project.'}]
+
+
+def _read_pickle(path):
+	"""Returns the NetworkX graph saved in the pickle path."""
+	with open(path, 'rb') as f:
+		ntx = pickle.load(f)
+	return ntx
+
+
+def _write_pickle(path, ntx):
+	"""Saves the NetworkX graph ntx in the pickle path."""
+	with open(path, 'wb') as f:
+		pickle.dump(ntx, f)
+
+
+def _saved_graph(directory):
+	"""Builds an EvidenceGraph from _SCHOOL_NODES, closes it saving its graph and index, and returns the path of its pickle."""
+	path = directory / 'graphs' / 'e_graph.pickle'
+	graph = _loaded_graph(directory, _SCHOOL_NODES, persistence = path)
+	graph.close(True)
+	return path
+
+
+def _indexed_ids(graph):
+	"""Returns the sorted ids of the working collection of graph."""
+	ids = graph._working_collection.get()['ids']
+	return sorted(ids)
+
+
+def test_evidence_graph_indexes_its_initial_graph(tmp_path):
+	"""When piloted from the initial files, every node is in the index."""
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES)
+
+	assert _indexed_ids(graph) == ['person|student|Noah', 'project|Helios']
+
+
+def test_evidence_graph_saves_its_index_next_to_its_pickle(tmp_path):
+	"""Closing and saving the graph saves its index in <pickle>_index, with every node and the name of the embedding model."""
+	_saved_graph(tmp_path)
+
+	client = chromadb.PersistentClient(path = str(tmp_path / 'graphs' / 'e_graph_index'))
+	persisted = client.get_collection('nodes')
+	assert sorted(persisted.get()['ids']) == ['person|student|Noah', 'project|Helios']
+	assert persisted.metadata == {'embedding_model': 'default'}
+
+
+def test_evidence_graph_loads_its_index_without_embedding_again(tmp_path, fake_embed):
+	"""After a close and a reload, the index has the same documents and embeddings, and nothing is embedded again."""
+	path = _saved_graph(tmp_path)
+	fake_embed.texts.clear()
+
+	reloaded = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path)
+
+	document = reloaded._working_collection.get(ids = ['project|Helios'], include = ['documents', 'embeddings'])
+	expected_embedding = _fake_embed(['A project.'])[0]
+	assert reloaded.meta['state'] == reloaded.states.GRAPH_LOADED_OK.value
+	assert _indexed_ids(reloaded) == ['person|student|Noah', 'project|Helios']
+	assert document['documents'] == ['A project.']
+	assert list(document['embeddings'][0]) == pytest.approx(expected_embedding)
+	assert fake_embed.texts == []
+
+
+def test_evidence_graph_does_not_save_its_index_when_the_graph_is_not_saved(tmp_path):
+	"""Closing without saving the graph does not save its index either."""
+	path = tmp_path / 'graphs' / 'e_graph.pickle'
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path)
+
+	graph.close(False)
+
+	assert not (tmp_path / 'graphs' / 'e_graph_index').exists()
+
+
+def test_evidence_graph_without_persistence_does_not_save_its_index(tmp_path):
+	"""Without persistence, closing does not create any directory of an index."""
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES)
+
+	graph.close(True)
+
+	assert list(tmp_path.rglob('*_index')) == []
+
+
+def test_evidence_graph_ignores_an_index_of_another_graph(tmp_path):
+	"""When the pickle is deleted and an old index is left, the graph is built from the initial files and so is its index."""
+	path = _saved_graph(tmp_path)
+	path.unlink()
+
+	graph = _loaded_graph(tmp_path, [{'id': 'person|teacher|Elena', 'description': 'A teacher.'}], persistence = path)
+
+	assert graph.meta['state'] == graph.states.GRAPH_LOADED_OK.value
+	assert _indexed_ids(graph) == ['person|teacher|Elena']
+
+
+def test_evidence_graph_stops_when_its_index_lacks_a_node(tmp_path):
+	"""A node of the pickle that is not in the index stops the EvidenceGraph, naming the node and the directory of the index."""
+	path = _saved_graph(tmp_path)
+	ntx = _read_pickle(path)
+	ntx.add_node('person|teacher|Elena', description = 'A teacher.')
+	_write_pickle(path, ntx)
+	logger = []
+
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path, logger = logger)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'person|teacher|Elena' in logger[-1]['error']
+	assert 'e_graph_index' in logger[-1]['error']
+
+
+def test_evidence_graph_stops_when_its_index_has_an_unknown_node(tmp_path):
+	"""A node of the index that is not in the pickle stops the EvidenceGraph, naming the node and the directory of the index."""
+	path = _saved_graph(tmp_path)
+	ntx = _read_pickle(path)
+	ntx.remove_node('project|Helios')
+	_write_pickle(path, ntx)
+	logger = []
+
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path, logger = logger)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'project|Helios' in logger[-1]['error']
+	assert 'e_graph_index' in logger[-1]['error']
+
+
+def test_evidence_graph_stops_when_its_index_has_another_description(tmp_path):
+	"""A node whose description in the index is not the one in the pickle stops the EvidenceGraph, naming the node and the
+	directory of the index."""
+	path = _saved_graph(tmp_path)
+	ntx = _read_pickle(path)
+	ntx.nodes['project|Helios']['description'] = 'A solar car.'
+	_write_pickle(path, ntx)
+	logger = []
+
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path, logger = logger)
+
+	assert graph.meta['state'] == graph.states.ERR_GRAPH_INIT.value
+	assert 'project|Helios' in logger[-1]['error']
+	assert 'e_graph_index' in logger[-1]['error']
+
+
+def test_evidence_graph_rebuilds_its_index_when_it_is_missing(tmp_path, fake_embed):
+	"""With a pickle and no directory of the index, every node is indexed and a message is logged."""
+	path = _saved_graph(tmp_path)
+	shutil.rmtree(tmp_path / 'graphs' / 'e_graph_index')
+	fake_embed.texts.clear()
+	logger = []
+
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path, logger = logger)
+
+	assert graph.meta['state'] == graph.states.GRAPH_LOADED_OK.value
+	assert _indexed_ids(graph) == ['person|student|Noah', 'project|Helios']
+	assert sorted(fake_embed.texts) == ['A project.', 'A student.']
+	assert 'e_graph_index' in logger[-1]['message']
+
+
+def test_evidence_graph_indexes_again_with_another_embedding_model(tmp_path, fake_embed):
+	"""Reloading with another embedding model embeds every node again and logs a message that names both models."""
+	path = _saved_graph(tmp_path)
+	fake_embed.texts.clear()
+	logger = []
+
+	graph = _loaded_graph(tmp_path, _SCHOOL_NODES, persistence = path, logger = logger, embedding_model = 'openai/text-embedding-3-small')
+
+	assert graph.meta['state'] == graph.states.GRAPH_LOADED_OK.value
+	assert _indexed_ids(graph) == ['person|student|Noah', 'project|Helios']
+	assert sorted(fake_embed.texts) == ['A project.', 'A student.']
+	assert 'default' in logger[-1]['message']
+	assert 'openai/text-embedding-3-small' in logger[-1]['message']
+
+
+def test_evidence_graph_deletes_its_working_collection_on_close():
+	"""After a close, the working collection no longer exists in the in-memory client, which is shared by the process."""
+	graph = _empty_graph()
+	client = graph._working_client
+	name = graph._working_collection.name
+
+	graph.close(False)
+
+	names = [collection.name for collection in client.list_collections()]
+	assert name not in names
 
 
 # if __name__ == "__main__":

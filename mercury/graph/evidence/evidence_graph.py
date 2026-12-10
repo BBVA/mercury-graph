@@ -10,6 +10,10 @@ from .crawl import Crawl
 from .agent import Agent
 
 
+INDEX_COLLECTION = 'nodes'		# The name of the persisted collection of the index, in its own directory.
+INDEX_BATCH_SIZE = 500			# The number of nodes embedded or copied at once.
+
+
 class NodeStatus(Enum):
 	""" The `NodeStatus` is an enumeration of the statuses of a node of an EvidenceGraph. A node stores the value of its status (a
 	string) in its `status` attribute.
@@ -202,7 +206,8 @@ class EvidenceGraph(Agentic):
 		self._search_top_n = None
 
 		self._default_embedder = None		# The local model of ChromaDB, created on first use.
-		self._collection = None				# The in-memory collection of the search, created when piloted.
+		self._working_client = None
+		self._working_collection = None				# The in-memory collection of the search, created when piloted.
 
 		self._formalizer = None
 
@@ -284,6 +289,7 @@ class EvidenceGraph(Agentic):
 					self._read_settings()
 
 					self._from_initial_graph = False
+					from_pickle = False
 					self._fname = self.conf.get('persistence', None)
 					if self._fname is None:
 						self._graph = self._graph_from_initial_files()
@@ -298,10 +304,12 @@ class EvidenceGraph(Agentic):
 							with open(self._fname, 'rb') as f:
 								ntx = pickle.load(f)			# A NetworkX graph object saved by this class.
 							self._graph = MultiGraph(data = ntx)
+							from_pickle = True
 						else:
 							self._graph = self._graph_from_initial_files()
 
 					self._create_working_collection()
+					self._fill_working_collection(from_pickle)
 
 				except Exception as e:
 					self.log_error('Graph could not be created and initialized for EvidenceGraph "%s": %s' % (self.name, e))
@@ -661,13 +669,35 @@ class EvidenceGraph(Agentic):
 		if id not in ntx:
 			raise ValueError('Node "%s" cannot be indexed: it does not exist.' % id)
 
-		description = ntx.nodes[id]['description']
-		embeddings = self._embed([description])
-		node_type = AgenticGraph.parent_of(id)
-		root = id.split('|')[0]
-		metadata = {'type': node_type, 'root': root}
+		self._index_nodes([id])
 
-		self._collection.upsert(ids = [id], embeddings = embeddings, documents = [description], metadatas = [metadata])
+
+	def _index_nodes(self, ids):
+		""" Adds the nodes ids to the working collection, or replaces them, embedding their descriptions in batches. """
+
+		for start in range(0, len(ids), INDEX_BATCH_SIZE):
+			batch = ids[start:start + INDEX_BATCH_SIZE]
+			self._index_batch(batch)
+
+
+	def _index_batch(self, ids):
+		""" Adds the nodes ids to the working collection, or replaces them, embedding their descriptions at once. """
+
+		ntx = self._graph.networkx
+
+		descriptions = []
+		metadatas = []
+		for id in ids:
+			description = ntx.nodes[id]['description']
+			node_type = AgenticGraph.parent_of(id)
+			root = id.split('|')[0]
+			metadata = {'type': node_type, 'root': root}
+			descriptions.append(description)
+			metadatas.append(metadata)
+
+		embeddings = self._embed(descriptions)
+
+		self._working_collection.upsert(ids = ids, embeddings = embeddings, documents = descriptions, metadatas = metadatas)
 
 
 	def _create_working_collection(self):
@@ -677,11 +707,163 @@ class EvidenceGraph(Agentic):
 
 		import chromadb
 
-		client = chromadb.EphemeralClient()
+		self._working_client = chromadb.EphemeralClient()
 		name = 'evidence-graph-%s' % uuid.uuid4().hex			# Ephemeral clients share their collections in a process.
 		configuration = {'hnsw': {'space': 'cosine'}}
 
-		self._collection = client.create_collection(name, embedding_function = None, configuration = configuration)
+		self._working_collection = self._working_client.create_collection(name, embedding_function = None, configuration = configuration)
+
+
+	def _fill_working_collection(self, from_pickle):
+		""" Fills the working collection when the graph is loaded. A graph built from the initial files is indexed. A graph loaded
+		from its pickle gets its persisted index, which is checked against it, unless there is none or it was built with another
+		embedding model: then every node is indexed again and a message is logged.
+		"""
+
+		node_list = list(self._graph.networkx.nodes)
+
+		if not from_pickle:
+			self._index_nodes(node_list)
+			return
+
+		path = self._get_index_path()
+		persisted = self._open_persisted_collection(path)
+
+		if persisted is None:
+			self.log_message('EvidenceGraph "%s" has no index in "%s": every node is indexed.' % (self.name, path))
+			self._index_nodes(node_list)
+			return
+
+		persisted_model = persisted.metadata['embedding_model']
+		model = self._get_embedding_model_name()
+
+		if persisted_model != model:
+			self.log_message('The index of EvidenceGraph "%s" was built with the embedding model "%s", not "%s": every node is indexed.'
+							 % (self.name, persisted_model, model))
+			self._index_nodes(node_list)
+			return
+
+		self._copy_collection(persisted, self._working_collection)
+		self._check_working_collection(path)
+
+
+	def _open_persisted_collection(self, path):
+		""" Returns the persisted collection of the index in path, or None if there is none. """
+
+		if not os.path.isdir(path):
+			return None
+
+		import chromadb
+
+		client = chromadb.PersistentClient(path = path)
+		names = [collection.name for collection in client.list_collections()]
+
+		if INDEX_COLLECTION not in names:
+			return None
+
+		collection = client.get_collection(INDEX_COLLECTION)
+
+		return collection
+
+
+	def _check_working_collection(self, path):
+		""" Raises a ValueError if the working collection, just loaded from path, does not have the nodes of the graph with their
+		descriptions. The graph and its index are saved together, so a difference is a symptom of a deeper problem.
+		"""
+
+		content = self._working_collection.get(include = ['documents'])
+		indexed = dict(zip(content['ids'], content['documents']))
+		graph_ids = set(self._graph.networkx.nodes)
+		indexed_ids = set(indexed)
+
+		missing = sorted(graph_ids - indexed_ids)
+		unknown = sorted(indexed_ids - graph_ids)
+		different = self._find_nodes_with_another_description(indexed)
+
+		matches = not missing and not unknown and not different
+
+		if not matches:
+			raise ValueError('The index in "%s" does not match the graph (nodes missing: %s, unknown: %s, with another description: '
+							 '%s). Delete the directory of the index to build it again.' % (path, missing, unknown, different))
+
+
+	def _find_nodes_with_another_description(self, indexed):
+		""" Returns the sorted ids of the nodes of the graph whose description is not the one in indexed (a dict of id: description). """
+
+		ntx = self._graph.networkx
+
+		different = []
+		for id, description in indexed.items():
+			if id in ntx and ntx.nodes[id]['description'] != description:
+				different.append(id)
+
+		return sorted(different)
+
+
+	def _save_index(self):
+		""" Saves the working collection in the directory of the index, replacing what was there, with the name of the embedding
+		model in its metadata.
+		"""
+
+		import chromadb
+
+		path = self._get_index_path()
+		client = chromadb.PersistentClient(path = path)
+		names = [collection.name for collection in client.list_collections()]
+
+		if INDEX_COLLECTION in names:
+			client.delete_collection(INDEX_COLLECTION)
+
+		configuration = {'hnsw': {'space': 'cosine'}}
+		model = self._get_embedding_model_name()
+		metadata = {'embedding_model': model}
+		persisted = client.create_collection(INDEX_COLLECTION, embedding_function = None, configuration = configuration, metadata = metadata)
+
+		self._copy_collection(self._working_collection, persisted)
+
+
+	def _copy_collection(self, source, target):
+		""" Copies every document of source, with its embedding, into target, in batches. """
+
+		content = source.get(include = ['embeddings', 'documents', 'metadatas'])
+		ids = content['ids']
+
+		for start in range(0, len(ids), INDEX_BATCH_SIZE):
+			end = start + INDEX_BATCH_SIZE
+			batch_ids = ids[start:end]
+			batch_embeddings = content['embeddings'][start:end]
+			batch_documents = content['documents'][start:end]
+			batch_metadatas = content['metadatas'][start:end]
+			target.add(ids = batch_ids, embeddings = batch_embeddings, documents = batch_documents, metadatas = batch_metadatas)
+
+
+	def _delete_working_collection(self):
+		""" Deletes the working collection from the in-memory client, which is shared by the process. """
+
+		if self._working_collection is None:
+			return
+
+		self._working_client.delete_collection(self._working_collection.name)
+
+
+	def _get_index_path(self):
+		""" Returns the directory of the index, next to the pickle of the graph and named after it (graphs/e_graph.pickle ->
+		graphs/e_graph_index).
+		"""
+
+		base, _ = os.path.splitext(self._fname)
+		path = base + '_index'
+
+		return path
+
+
+	def _get_embedding_model_name(self):
+		""" Returns the name of the embedding model kept with the index: the one in the configuration, or "default". """
+
+		if self._embedding_model is None:
+			return 'default'
+
+		return self._embedding_model
 
 
 	def _find_edge_key(self, src, relation, dst):
@@ -888,10 +1070,16 @@ class EvidenceGraph(Agentic):
 			with open(self._fname, 'wb') as f:
 				pickle.dump(ntx, f)
 
+			if self._working_collection is not None:
+				self._save_index()
+
 		self._graph	= None
 
+		self._delete_working_collection()
+
 		self._default_embedder = None
-		self._collection = None
+		self._working_client = None
+		self._working_collection = None
 
 		self._formalizer = None
 		self._ontology = None
