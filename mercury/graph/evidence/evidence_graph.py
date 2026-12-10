@@ -119,8 +119,10 @@ class EvidenceGraph(Agentic):
 	Nodes and edges are stored by [`create_node()`][mercury.graph.evidence.EvidenceGraph.create_node],
 	[`merge_node()`][mercury.graph.evidence.EvidenceGraph.merge_node],
 	[`create_edge()`][mercury.graph.evidence.EvidenceGraph.create_edge] and
-	[`merge_edge()`][mercury.graph.evidence.EvidenceGraph.merge_edge]. They call no model: they store what they are given, with
-	three keys of the configuration:
+	[`merge_edge()`][mercury.graph.evidence.EvidenceGraph.merge_edge]. They store what they are given: descriptions and decisions are
+	already computed, and the only model they call is the embedding model, to keep the description of a created or changed node in
+	the index of the search (before the graph is changed, so that a failure changes nothing). They use three keys of the
+	configuration:
 
 	- `"create_threshold"` (0 by default): nodes and edges whose model score is below it are not created.
 	- `"evidence_threshold"` (0 by default): nothing is merged into a node or an edge when the model score is below it.
@@ -510,7 +512,9 @@ class EvidenceGraph(Agentic):
 
 	def create_node(self, id, description, mention, evidence):
 		""" Creates the node id, with its description, the mention as its only alias and its first evidence, unless the model score of
-		the evidence is below the "create_threshold" of the configuration. It calls no model: the description is already computed.
+		the evidence is below the "create_threshold" of the configuration, and adds it to the index of the search. The description is
+		already computed: the only model it calls is the embedding model, before the graph is changed, so that a failure changes
+		nothing.
 
 		Args:
 			id (str): the id of the node, `type|name`.
@@ -533,8 +537,12 @@ class EvidenceGraph(Agentic):
 		if evidence['model_confidence_score'] < self._create_threshold:
 			return False
 
+		embeddings = self._embed([description])			# Before changing the graph: if it fails, nothing has changed.
+
 		ntx.add_node(id, description = description, aliases = [mention], status = NodeStatus.EDITABLE.value, evidence = [evidence],
 					 merges = 0)
+
+		self._upsert_nodes([id], [description], embeddings)
 
 		return True
 
@@ -542,7 +550,9 @@ class EvidenceGraph(Agentic):
 	def merge_node(self, id, description, mention, evidence):
 		""" Merges what a paragraph says about the existing node id: appends the evidence, adds the mention to the aliases if it is new,
 		sets the description and counts the merge. Nothing is done if the model score of the evidence is below the "evidence_threshold"
-		of the configuration. It calls no model: the description is already computed.
+		of the configuration. When the description changes, the node is indexed again. The description is already computed: the only
+		model it calls is the embedding model, when the description changes and before the graph is changed, so that a failure changes
+		nothing.
 
 		With an "evidence_top_k", the evidence itself may not be kept, if it is not among the K items with the highest score, but the
 		merge is done anyway: the top K limits what is kept as proof, not what is learnt.
@@ -569,6 +579,10 @@ class EvidenceGraph(Agentic):
 			return False
 
 		data = ntx.nodes[id]
+		description_changes = data['description'] != description
+
+		if description_changes:
+			embeddings = self._embed([description])		# Before changing the graph: if it fails, nothing has changed.
 
 		self._append_evidence_within_top_k(data['evidence'], evidence)		# The merge goes on even if this evidence is not kept.
 
@@ -577,6 +591,9 @@ class EvidenceGraph(Agentic):
 
 		data['description'] = description
 		data['merges'] += 1
+
+		if description_changes:
+			self._upsert_nodes([id], [description], embeddings)
 
 		return True
 
@@ -686,16 +703,26 @@ class EvidenceGraph(Agentic):
 		ntx = self._graph.networkx
 
 		descriptions = []
-		metadatas = []
 		for id in ids:
 			description = ntx.nodes[id]['description']
+			descriptions.append(description)
+
+		embeddings = self._embed(descriptions)
+
+		self._upsert_nodes(ids, descriptions, embeddings)
+
+
+	def _upsert_nodes(self, ids, descriptions, embeddings):
+		""" Adds the nodes ids to the working collection, or replaces them, with their descriptions and their embeddings, already
+		computed. Their type and the first level of their type are kept to filter the search.
+		"""
+
+		metadatas = []
+		for id in ids:
 			node_type = AgenticGraph.parent_of(id)
 			root = id.split('|')[0]
 			metadata = {'type': node_type, 'root': root}
-			descriptions.append(description)
 			metadatas.append(metadata)
-
-		embeddings = self._embed(descriptions)
 
 		self._working_collection.upsert(ids = ids, embeddings = embeddings, documents = descriptions, metadatas = metadatas)
 

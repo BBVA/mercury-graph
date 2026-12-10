@@ -1,3 +1,4 @@
+import copy
 import pickle
 import shutil
 import zlib
@@ -565,6 +566,108 @@ def test_evidence_graph_does_not_index_a_missing_node():
 		graph.index_node('person|student|Ana')
 
 
+class _FailingEmbed:
+	"""Stands in for EvidenceGraph._embed when the embedding model fails (e.g., the network is down)."""
+
+	def __call__(self, texts):
+		raise RuntimeError('The embedding model failed.')
+
+
+def _indexed_document(graph, id):
+	"""Returns the document of the node id in the working collection of graph, as a dict with its description and its embedding,
+	or None if it is not there."""
+	content = graph._working_collection.get(ids = [id], include = ['documents', 'embeddings'])
+	if content['ids'] == []:
+		return None
+	embedding = list(content['embeddings'][0])
+	document = {'description': content['documents'][0], 'embedding': embedding}
+	return document
+
+
+def test_evidence_graph_indexes_a_created_node():
+	"""A created node is in the index right away, with its description."""
+	graph = _empty_graph()
+
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+
+	document = _indexed_document(graph, 'person|student|Ana')
+	assert document['description'] == 'Ana leads Helios.'
+	assert document['embedding'] == pytest.approx(_fake_embed(['Ana leads Helios.'])[0])
+
+
+def test_evidence_graph_does_not_index_a_node_below_the_threshold(fake_embed):
+	"""A node that is not created because of its score is not in the index, and nothing is embedded."""
+	graph = _empty_graph(create_threshold = 0.5)
+
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(0.4))
+
+	assert _indexed_document(graph, 'person|student|Ana') is None
+	assert fake_embed.texts == []
+
+
+def test_evidence_graph_indexes_a_merged_node_again_when_its_description_changes():
+	"""After a merge that changes the description, the index has the new description and its embedding."""
+	graph = _empty_graph()
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+
+	graph.merge_node('person|student|Ana', 'Ana builds solar cars.', 'Ana', _evidence(1.0))
+
+	document = _indexed_document(graph, 'person|student|Ana')
+	assert document['description'] == 'Ana builds solar cars.'
+	assert document['embedding'] == pytest.approx(_fake_embed(['Ana builds solar cars.'])[0])
+
+
+def test_evidence_graph_does_not_embed_a_merge_that_keeps_the_description(fake_embed):
+	"""A merge that keeps the description embeds nothing."""
+	graph = _empty_graph()
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+	fake_embed.texts.clear()
+
+	graph.merge_node('person|student|Ana', 'Ana leads Helios.', 'Ana García', _evidence(1.0))
+
+	assert fake_embed.texts == []
+
+
+def test_evidence_graph_does_not_index_a_merge_below_the_threshold(fake_embed):
+	"""A merge below the "evidence_threshold" leaves the index as it was and embeds nothing."""
+	graph = _empty_graph(evidence_threshold = 0.5)
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+	fake_embed.texts.clear()
+
+	graph.merge_node('person|student|Ana', 'Ana builds solar cars.', 'Ana', _evidence(0.4))
+
+	document = _indexed_document(graph, 'person|student|Ana')
+	assert document['description'] == 'Ana leads Helios.'
+	assert fake_embed.texts == []
+
+
+def test_evidence_graph_does_not_create_a_node_when_its_embedding_fails(monkeypatch):
+	"""If the embedding fails, the error is raised and the node is neither in the graph nor in the index."""
+	graph = _empty_graph()
+	monkeypatch.setattr(EvidenceGraph, '_embed', _FailingEmbed())
+
+	with pytest.raises(RuntimeError):
+		graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+
+	assert 'person|student|Ana' not in graph._graph.networkx
+	assert _indexed_document(graph, 'person|student|Ana') is None
+
+
+def test_evidence_graph_does_not_merge_a_node_when_its_embedding_fails(monkeypatch):
+	"""If the embedding fails, the error is raised and the node stays as it was: description, aliases, evidence and merges."""
+	graph = _empty_graph()
+	graph.create_node('person|student|Ana', 'Ana leads Helios.', 'Ana', _evidence(1.0))
+	before = copy.deepcopy(graph._graph.networkx.nodes['person|student|Ana'])
+	monkeypatch.setattr(EvidenceGraph, '_embed', _FailingEmbed())
+
+	with pytest.raises(RuntimeError):
+		graph.merge_node('person|student|Ana', 'Ana builds solar cars.', 'Ana García', _evidence(0.9))
+
+	document = _indexed_document(graph, 'person|student|Ana')
+	assert graph._graph.networkx.nodes['person|student|Ana'] == before
+	assert document['description'] == 'Ana leads Helios.'
+
+
 def test_evidence_graph_creates_a_node():
 	"""A new node gets its description, the mention as alias, the editable status, its evidence and no merges."""
 	graph = _empty_graph()
@@ -774,6 +877,7 @@ def test_evidence_graph_persists_the_nodes_and_edges_it_creates_and_merges(tmp_p
 
 	reloaded = _empty_graph(persistence = {'path': str(path)})
 
+	assert reloaded.meta['state'] == reloaded.states.GRAPH_LOADED_OK.value
 	assert dict(reloaded._graph.networkx.nodes(data = True)) == nodes
 	assert list(reloaded._graph.networkx.edges(keys = True, data = True)) == edges
 
