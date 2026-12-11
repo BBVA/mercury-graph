@@ -60,6 +60,12 @@ place|room|laboratory   A room equipped for scientific work.
 The definitions are not just documentation. The [`Formalizer`](evidence.md#mercury.graph.evidence.Formalizer) gives every type of
 entity and its definition to the extraction model, so a clear definition directly improves what is found in the text.
 
+### Types and concepts
+
+A type of the ontology, of entity or of relationship, is also called a **concept**: both words name the same thing. The code and the
+files of the ontology (`entities_concepts.csv`, `relationships_concepts.csv`) say *concept*. The capabilities say *type*: e.g., the
+`type` of a mention and the argument `types` with the types to look for.
+
 
 ## Relationships: the edges of the ontology
 
@@ -90,14 +96,15 @@ The initial graph holds the instances known beforehand. It is not part of the on
 [`EvidenceGraph`](evidence.md#mercury.graph.evidence.EvidenceGraph) builds, before reading any document.
 
 **Instances** are its nodes, listed in `initial_graph/nodes.csv`. The id of an instance is its type of entity followed by a name, so
-`person|student|Noah Kim` tells you, without looking anything up, that Noah Kim is a student and therefore a person:
+`person|student|Noah Kim` tells you, without looking anything up, that Noah Kim is a student and therefore a person. Every instance
+also has a `description`, which tells it apart from other instances of the same type when a mention is compared with it:
 
 ```
-id
-person|student|Noah Kim
-person|teacher|Elena Ruiz
-organization|school|Riverside High School
-project|Helios Solar Car
+id                                          description
+person|student|Noah Kim                     A student at Riverside High School who leads the Helios project of the Riverside Robotics Club.
+person|teacher|Elena Ruiz                   A science teacher at Riverside High School who advises the Riverside Robotics Club.
+organization|school|Riverside High School   A public high school in Brookdale.
+project|Helios Solar Car                    A solar car built by the Riverside Robotics Club for the Brookdale Science Fair.
 ```
 
 **Relationships between instances** are its edges, listed in `initial_graph/edges.csv`. Each edge has its own `id` and a `relation`
@@ -111,6 +118,11 @@ person|student|Noah Kim     project|Helios Solar Car                    works_on
 
 The initial graph must match the ontology. This is where the hierarchy pays off: Noah Kim can lead a project because `works_on|leads`
 goes from `person`, and a student is a person.
+
+When it is loaded, every instance is given the attributes of a node of the EvidenceGraph that its file does not have: its name as its
+only alias (`aliases`), the `editable` status, no `evidence` and no `merges`. Every edge is given no `evidence`. An instance whose
+description was written by hand and must never be updated can come with a `status` column set to `non_editable`; an empty cell is
+`editable`. See [Nodes, edges and evidence](evidence.md#mercury.graph.evidence.EvidenceGraph) for what each attribute means.
 
 
 ## Configuration and persistence
@@ -158,24 +170,27 @@ The initial graph is configured in the [`EvidenceGraph`](evidence.md#mercury.gra
 ```
 
 The names of the keys tell the difference: `nodes` and `edges` define the ontology, while `initial_nodes` and `initial_edges` are only
-the starting point of a graph that grows. Both are only read when their pickle does not exist.
+the starting point of a graph that grows. Both are only read when their pickle does not exist. The EvidenceGraph also saves the index
+of its search next to its pickle (`graphs/e_graph_index/`): deleting the pickle to load the initial graph again builds the index again
+too.
 
 ## Validation
 
 The ontology and the initial graph are checked at three moments. If anything is wrong, every problem is logged and the object does not
 become ready.
 
-1. **When any graph is loaded** from its files (see [`graph_from_files()`](#mercury.graph.evidence.agentic_graph.graph_from_files)):
+1. **When any graph is loaded** from its files (see
+  [`AgenticGraph.graph_from_files()`][mercury.graph.evidence.AgenticGraph.graph_from_files]):
    ids are unique, edges cannot be loaded without a file of nodes, and the `src` and `dst` of every edge are declared nodes. A typo
    such as `projec` as the `dst` of a relationship is reported instead of becoming a new node.
-2. **When the Formalizer is piloted** (see [`validate_ontology()`](#mercury.graph.evidence.formalizer.validate_ontology)): every type
+2. **When the Formalizer is piloted** (see [`Formalizer.pilot()`][mercury.graph.evidence.Formalizer.pilot]): every type
    of entity and relationship has its parent defined, and every relationship connects the types of its parent or descendants of them.
    For example, `works_on|leads` from `organization` is rejected when `works_on` goes from `person`.
 3. **When the EvidenceGraph is piloted** with its initial graph (see
-   [`validate_initial_graph()`](#mercury.graph.evidence.formalizer.validate_initial_graph)): every instance is of a type of entity of
-   the ontology, and every edge has a relationship of the ontology between instances of its types or of descendants of them. For
-   example, `person|student|Noah Kim` can be the `src` of `works_on|leads`, but not of `teaches_at`, which goes from `person|teacher`.
-   An initial graph that fails is not saved, so the next start checks it again.
+  [`EvidenceGraph.pilot()`][mercury.graph.evidence.EvidenceGraph.pilot]): every instance is of a type of entity of
+   the ontology, every instance has a `description` that is not empty, and every edge has a relationship of the ontology between
+   instances of its types or of descendants of them. For example, `person|student|Noah Kim` can be the `src` of `works_on|leads`, but
+   not of `teaches_at`, which goes from `person|teacher`. An initial graph that fails is not saved, so the next start checks it again.
 
 
 ## How agents explore the ontology
@@ -202,14 +217,3 @@ own, and every answer is limited to `max_results` entries and says when it has b
 - There is no graph query language: agents explore the ontology through the capabilities above, one question at a time.
 - The initial graph is loaded into the EvidenceGraph, but it cannot be explored through capabilities yet.
 - The ontology cannot be edited at runtime: it is defined by its .csv files (deleting its pickle to apply changes).
-- [`Formalizer.is_a()`](evidence.md#mercury.graph.evidence.Formalizer.is_a), which should score whether something is a type of a
-  given type of entity, is not implemented yet.
-
-
-## Reference
-
-::: mercury.graph.evidence.agentic_graph.graph_from_files
-
-::: mercury.graph.evidence.formalizer.validate_ontology
-
-::: mercury.graph.evidence.formalizer.validate_initial_graph

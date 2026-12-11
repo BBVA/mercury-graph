@@ -1,160 +1,22 @@
-import os, warnings
-
+from copy import deepcopy
 from enum import Enum
 
 from .agentic import Agentic, AgenticRunInvalidRequest
-from .agentic_graph import AgenticGraph, descends_from, parent_of
+from .agentic_graph import AgenticGraph
+from .decider import CONTEXT_PARAMETER, Decider, DeciderState
 
 
 class FormalizerState(Enum):
 	""" The `FormalizerState` is an enumeration that defines all possible states of a Formalizer. """
 
-	ERR_ONTOLOGY_INIT	= -2	# Something failed loading the ontology.
-	ERR_MODEL_INIT		= -1	# Something failed loading the model.
+	ERR_DECIDER_INIT	= -2	# Something failed loading the deciders.
+	ERR_ONTOLOGY_INIT	= -1	# Something failed loading the ontology.
 
 	INITIAL				=  0	# The initial state of the formalizer.
-	MODEL_LOADED_OK		=  1	# The model was loaded successfully.
-	ONTOLOGY_LOADED_OK	=  2	# The ontology was loaded successfully.
+	ONTOLOGY_LOADED_OK	=  1	# The ontology was loaded successfully.
+	DECIDER_LOADED_OK	=  2	# The deciders were loaded successfully.
 
 	READY				=  100	# The formalizer is ready to be queried.
-
-
-def validate_ontology(ontology):
-	""" Checks that an ontology (entities as nodes and relationships as edges between them) is coherent.
-
-	The checks are:
-
-	- Every entity has its parent (the id without its last `|` level) defined.
-	- Every relationship has its parent defined (e.g., `works_on` for `works_on|leads`).
-	- The `src` and `dst` of a relationship are those of its parent or descendants of them (e.g., `works_on|leads` can go from
-	`person|student` if `works_on` goes from `person`).
-
-	That ids are unique and that the `src` and `dst` of every relationship are entities of the ontology is already checked when it is
-	loaded (see
-	[`graph_from_files()`][mercury.graph.evidence.agentic_graph.graph_from_files]).
-
-	Args:
-		ontology (AgenticGraph): the ontology. It must be loaded (piloted) before being validated, otherwise that is the only problem
-			reported.
-
-	Returns:
-		(list): A list of strings, one for each problem found. It is empty if the ontology is valid.
-	"""
-
-	if ontology._graph is None:
-		return ['Ontology "%s" is not loaded.' % ontology.name]
-
-	ntx		  = ontology._graph.networkx
-	relations = _relation_ends(ntx)
-
-	errors  = _check_parents(set(ntx.nodes), 'Entity', ontology.name)
-	errors += _check_parents(set(relations), 'Relationship', ontology.name)
-	errors += _check_relation_inheritance(relations)
-
-	return errors
-
-
-def validate_initial_graph(ntx, ontology):
-	""" Checks that an initial graph of instances (such as the one an EvidenceGraph starts from) matches an ontology.
-
-	The checks are:
-
-	- Every instance is a name under a type of entity of the ontology (e.g., `person|student|Noah Kim` under `person|student`).
-	- Every edge has a `relation` that is a relationship of the ontology, and the types of the instances it connects are the `src` and
-	`dst` of that relationship or descendants of them (e.g., a `person|student` can be the `src` of a relationship from `person`).
-
-	Args:
-		ntx (networkx.MultiDiGraph): the initial graph, with the instances as nodes and their relationships as edges.
-		ontology (AgenticGraph): the ontology. It must be loaded.
-
-	Returns:
-		(list): A list of strings, one for each problem found. It is empty if the initial graph is valid.
-	"""
-
-	types	  = set(ontology._graph.networkx.nodes)
-	relations = _relation_ends(ontology._graph.networkx)
-
-	return _check_instances(ntx, types) + _check_instance_edges(ntx, relations)
-
-
-def _check_instances(ntx, types):
-	""" Returns an error for every instance in ntx that is not under a type of entity in types. """
-
-	errors = []
-	for index in sorted(ntx.nodes):
-		if parent_of(index) is None:
-			errors.append('Instance "%s" has no type: its id must start with a type of entity of the ontology.' % index)
-		elif parent_of(index) not in types:
-			errors.append('Instance "%s" is of type "%s", which is not in the ontology.' % (index, parent_of(index)))
-
-	return errors
-
-
-def _check_instance_edges(ntx, relations):
-	""" Returns the errors of every edge in ntx, sorted by edge id. """
-
-	errors = []
-	for src, dst, key, relation in sorted(ntx.edges(keys = True, data = 'relation'), key = lambda edge: str(edge[2])):
-		errors += _check_instance_edge(src, dst, key, relation, relations)
-
-	return errors
-
-
-def _check_instance_edge(src, dst, key, relation, relations):
-	""" Returns the errors of one edge: a missing or unknown relation, or instances of types the relation does not connect. """
-
-	if not isinstance(relation, str):
-		return ['Edge "%s" has no relation.' % key]
-
-	if relation not in relations:
-		return ['Edge "%s" has relation "%s", which is not in the ontology.' % (key, relation)]
-
-	errors = []
-	for end, instance, expected in zip(('src', 'dst'), (src, dst), relations[relation]):
-		if parent_of(instance) is not None and not descends_from(parent_of(instance), expected):
-			errors.append('Edge "%s": its %s "%s" is not a "%s" as required by "%s".' % (key, end, instance, expected, relation))
-
-	return errors
-
-
-def _relation_ends(ntx):
-	""" Returns a dictionary of relationship id: (src, dst) of the ontology ntx. """
-
-	return {key: (src, dst) for src, dst, key in ntx.edges(keys = True)}
-
-
-def _check_relation_inheritance(relations):
-	""" Returns an error for every src or dst of a relationship that is not that of its parent or a descendant of it. """
-
-	errors = []
-	for index, ends in sorted(relations.items()):
-		parent = parent_of(index)
-		if parent in relations:
-			errors += _check_inherited_ends(index, ends, parent, relations[parent])
-
-	return errors
-
-
-def _check_inherited_ends(index, ends, parent, parent_ends):
-	""" Returns an error for each end of a relationship that does not descend from the same end of its parent. """
-
-	errors = []
-	for end, concept, expected in zip(('src', 'dst'), ends, parent_ends):
-		if not descends_from(concept, expected):
-			errors.append('Relationship "%s" has %s "%s", which is not a "%s" as required by its parent "%s".' % (index, end, concept, expected, parent))
-
-	return errors
-
-
-def _check_parents(indices, kind, ontology):
-	""" Returns an error for every index whose parent is not in indices. kind and ontology name them in the messages. """
-
-	errors = []
-	for index in sorted(indices):
-		if parent_of(index) is not None and parent_of(index) not in indices:
-			errors.append('%s "%s" has no parent "%s" in %s.' % (kind, index, parent_of(index), ontology))
-
-	return errors
 
 
 class Formalizer(Agentic):
@@ -169,68 +31,67 @@ class Formalizer(Agentic):
 	2. While querying the evidence graph in natural language, identifying nodes and edges in the text of a query verifying matches
 	between them and corresponding nodes and edges in the evidence graph.
 
-	### The level of "intelligence" of the Formalizer
+	### Three layers, each with its own knowledge
 
-	The Formalizer "speaks" the language of EvidenceGraph, has both an Agentic interface (to be used as a tool by an Agent or just exposed
-	in an Endpoint) and direct access (via the parent) to its ontology and from the EvidenceGraph. It also abstracts the functionality
-	of some "smart" model that does the heavy lifting.
+	| Layer | What it knows | What it does |
+	|---|---|---|
+	| The caller (an Agent or the EvidenceGraph) | nothing of the ontology | asks in ontology terms: "extract the nodes of a text" |
+	| The Formalizer | the ontology, but not the instances that exist | completes the question with types, relations and definitions |
+	| A [`Decider`][mercury.graph.evidence.Decider] | nothing | answers a [`Question`][mercury.graph.evidence.Question] with its model |
 
-	It is smart enough to suggest potential nodes and edges or score how strongly the definition of one node matches another (making both
-	actually the same entity), but the "intelligence" about how that becomes a final EvidenceGraph is handled by either an Agent or
-	the EvidenceGraph itself.
+	The Formalizer translates: the caller never passes the ontology, and the Decider receives everything it needs in the question. The
+	instances that exist are known by the EvidenceGraph.
 
 	This functionality is often called (SIE) Structured Information Extracting.
 
-	### How GLiNER2 fits into this workflow
+	## Configuration
 
-	Unlike in the [`PdfToMarkdown`][mercury.graph.evidence.formats.PdfToMarkdown] conversion, where a lot of valid "turn-key" solutions
-	exist, and therefore we do not favor any specific tool and provide a simple configuration mechanism to integrate any tool, we
-	consider GLiNER2 as the mature, efficient, open-source, CPU-friendly solution for, at least, this early stage of this project.
+	The `extra_args` of a Formalizer are:
 
-	#### Possible alternatives to GLiNER2 could be
+	- "description" (optional): exposed in the metadata of the Formalizer. It can be a string or a list of strings.
+	- "ontology" (mandatory): the name of the [`AgenticGraph`][mercury.graph.evidence.AgenticGraph] it uses as its ontology.
+	- "extract_nodes", "extract_edges" and "match_node": the name of the Decider that answers each question. A question that is
+	missing or null is not offered.
 
-	- A completely LLM-based solution using a model that could reach similar performance without disproportionate computational cost.
-	- A [SpaCy](https://spacy.io/) based solution for named entity recognition and relationship extraction.
-	- Something like [NuExtract3](https://huggingface.co/numind/NuExtract3) which for the moment has high GPU requirements, but works
-	directly from PDF (similar to [Unlimited-OCR](https://github.com/baidu/Unlimited-OCR) for the PDF stage).
+	The ontology and the Deciders must also be in its "tools", so that the Endpoint provides them with `add_tool()`.
 
-	#### The functions used in GLiNER2 terms
+	## Piloting
 
-	- **AutoExtractor** (Basic Entity Extraction): Is used for node identification form text. It is provided a schema (from a selection
-	of the Ontology or custom) and the output is provided with autogenerated temporary node identifiers that require further grounding
-	in the EvidenceGraph.
-	- **AutoExtractor** (Structure Extraction): Is given an `extract_json()` format created by the Formalizer to match the definitions
-	of both the relationship and its elements from the Ontology.
-	-  **AutoExtractor** (Classification): With a classification schema provided. This is used to classify the entire text as
-	containing the information or to determine if nodes belong to the same entity.
+	1. It finds its ontology among its tools and validates it: every type of entity and relationship has its parent defined, and every
+	relationship connects the types of its parent or descendants of them. If anything fails, every problem is logged and it stops in
+	the `ERR_ONTOLOGY_INIT` state.
+	2. It finds the Decider of every question configured among its tools and checks that it answers that question and is ready. If
+	anything fails, every problem is logged and it stops in the `ERR_DECIDER_INIT` state.
 
-	## Ontology validation
-
-	While piloting, the Formalizer checks that its ontology is coherent using
-	[`validate_ontology()`][mercury.graph.evidence.formalizer.validate_ontology]. If any problem is found, every problem is logged
-	and the Formalizer stops in the `ERR_ONTOLOGY_INIT` state.
+	The ontology and the Deciders must be piloted before the Formalizer.
 
 	## Capabilities exposed by the Formalizer
 
-	The Formalizer exposes three capabilities:
+	One for each question configured, named after the Formalizer (e.g., `extract_nodes_Formalizer`):
 
-	1. Entity Extraction
-	2. Relationship Extraction
-	3. Classification
+	| Question | The caller gives | The Decider receives |
+	|---|---|---|
+	| `extract_nodes` | `text`, optionally `types` (ids) and `context` | `text`, `ontology` (its types) and `context` |
+	| `extract_edges` | `text`, `nodes`, optionally `relations` (ids) and `context` | `text`, `nodes`, `ontology` and `context` |
+	| `match_node` | `mention` (no `definition`), `node` and optionally `context` | `mention` with `definition`, `node` and `context` |
+
+	The `ontology` of the Decider holds the types or the relations asked for, with their definitions, and the `mention` of `match_node`
+	gets the `definition` of its type. `types` and `relations` restrict the question to some ids of the ontology; by default, all of
+	them are used. The answers are those of the Decider. The arguments are validated, including the required fields of the objects
+	they contain and the ids of the nodes of `extract_edges` (a type of the ontology, "|" and a name): if they are wrong, every problem
+	is logged and the answer is None.
+
+	## Types and concepts
+
+	A type of the ontology (of entity or of relationship) is called a *concept* in the code of the Formalizer and a *type* in its
+	capabilities.
 
 	## Known Limitations
 
-	The functionality is still very exploratory and minimalistic. Specifically, the following limitations exist:
-
-	- Confidence scoring is not implemented.
-	- There is not mechanism to specify "threshold"
-	- The key 'definition' is hardcoded, it should be included in the config to make it easier to find and modify.
-	- hint_edges() requires a different logic since it is forcing to return all possible edges, not just those
-	- is_a() is not implemented. It is still unclear how to merge entities and if text classification should play a role in it.
-
-	In general, the whole system is very early-stage, released for developer use and experimentation. The best way of formalizing
-	entities and relationships from text is still to be determined. It requires a functioning architecture to experiment, and that
-	is what we are to-some-extent providing with this early-stage implementation.
+	The functionality is still very exploratory and minimalistic. In general, the whole system is very early-stage, released for
+	developer use and experimentation. The best way of formalizing entities and relationships from text is still to be determined. It
+	requires a functioning architecture to experiment, and that is what we are to-some-extent providing with this early-stage
+	implementation.
 
 	Args:
 		schema (str): a schema (a unique name) to use for the Formalizer's ID.
@@ -239,6 +100,115 @@ class Formalizer(Agentic):
 			provided, the Formalizer becomes its own Endpoint.
 		logger (list): an optional logger to use for logging events. It must provide an `append()` method to add new events.
 	"""
+
+	QUESTION_KEYS = ['extract_nodes', 'match_node', 'extract_edges']	# The keys of the configuration, in the order of Question.
+
+	ARGUMENT_TYPES = {'string': str, 'array': list, 'object': dict, 'number': (int, float)}	# The Python type of every JSON type.
+
+	FUNCTIONS = {
+		'extract_nodes': {
+			'type': 'function',
+			'function': {
+				'name': 'extract_nodes_%s',
+				'description': 'Identify the mentions of the types of the ontology in a text.',
+				'parameters': {
+					'type': 'object',
+					'properties': {
+						'text': {
+							'type': 'string',
+							'description': 'Text from which to identify nodes.'
+						},
+						'types': {
+							'type': 'array',
+							'items': {
+								'type': 'string'
+							},
+							'description': 'Optional ids of the types of the ontology to look for (e.g., "person|teacher"). All by default.'
+						},
+						'context': CONTEXT_PARAMETER
+					},
+					'required': ['text']
+				},
+				'returns': {
+					'type': 'array',
+					'items': {
+						'type': 'object',
+						'description': 'One node per mention, with "mention" (the text as it appears), "type" and "confidence".'
+					}
+				}
+			}
+		},
+		'match_node': {
+			'type': 'function',
+			'function': {
+				'name': 'match_node_%s',
+				'description': 'Decide whether a mention is a known instance (a node, as a "type|name" id).',
+				'parameters': {
+					'type': 'object',
+					'properties': {
+						'mention': {
+							'type': 'object',
+							'description': 'A mention: "mention" (the text as it appears), "type" (a type of the ontology) and optionally '
+										   '"texts", a list of texts where it was found.',
+							'required': ['mention', 'type']
+						},
+						'node': {
+							'type': 'object',
+							'description': 'A known instance: "id", "description" and optionally "names", its other names.',
+							'required': ['id', 'description']
+						},
+						'context': CONTEXT_PARAMETER
+					},
+					'required': ['mention', 'node']
+				},
+				'returns': {
+					'type': 'object',
+					'description': '"score" (0..1), how likely the mention is the known instance, and "same", whether it is.'
+				}
+			}
+		},
+		'extract_edges': {
+			'type': 'function',
+			'function': {
+				'name': 'extract_edges_%s',
+				'description': 'Identify the edges of the relations of the ontology between the nodes of a text.',
+				'parameters': {
+					'type': 'object',
+					'properties': {
+						'text': {
+							'type': 'string',
+							'description': 'Text from which to identify edges.'
+						},
+						'nodes': {
+							'type': 'array',
+							'items': {
+								'type': 'object',
+								'required': ['mention', 'id']
+							},
+							'description': 'The nodes of the text, with "mention" and "id". The id of a node is the type extract_nodes gave it, '
+										   'exactly as it is, "|" and its name (e.g., "organization|club|Chess Club").'
+						},
+						'relations': {
+							'type': 'array',
+							'items': {
+								'type': 'string'
+							},
+							'description': 'Optional ids of the relations of the ontology to look for (e.g., "teaches_at"). All by default.'
+						},
+						'context': CONTEXT_PARAMETER
+					},
+					'required': ['text', 'nodes']
+				},
+				'returns': {
+					'type': 'array',
+					'items': {
+						'type': 'object',
+						'description': 'One edge with "src", "relation", "dst" (ids) and "confidence".'
+					}
+				}
+			}
+		}
+	}
 
 	def __init__(self, schema, extra_args, endpoint = None, logger = None):
 		super().__init__(my_class = 'formalizer', schema = schema, endpoint = endpoint, logger = logger)
@@ -252,7 +222,7 @@ class Formalizer(Agentic):
 		self.name = schema
 
 		self._ontology = None
-		self._model	   = None
+		self._deciders = {}			# {question key: Decider} of the questions configured, once piloted.
 
 		self._meta_ = self._meta()	# Just to make .meta reflect the initial state.
 
@@ -262,13 +232,14 @@ class Formalizer(Agentic):
 
 			(See [`Agentic.run()`][mercury.graph.evidence.Agentic.run].)
 		"""
-		call = self.call.get(request['name'], None)
+		key = self.call.get(request['name'], None)
 
-		if call is None:
+		if key is None:
 			self.log_error('Formalizer does not have a function named "%s".' % request['name'])
 			raise AgenticRunInvalidRequest
 
-		ret = {'finish_reason': 'stop', 'message': call(request['arguments'])}
+		answer = self._answer(key, request['arguments'])
+		ret	   = {'finish_reason': 'stop', 'message': answer}
 
 		return ret
 
@@ -306,7 +277,7 @@ class Formalizer(Agentic):
 
 
 	def pilot(self, intent, just_once = False):
-		""" Pilots the Formalizer to a new state based on the given intent.
+		""" Pilots the Formalizer to a new state based on the given intent: it loads and validates its ontology, then finds its Deciders.
 
 		(See [`Agentic.pilot()`][mercury.graph.evidence.Agentic.pilot].)
 		"""
@@ -318,196 +289,97 @@ class Formalizer(Agentic):
 
 		while self._meta_['state'] < intent:
 			if self._meta_['state'] == self.states.INITIAL.value:
-				model_config = self.conf.get('model', None)
-				if model_config is None:
-					self.log_error('Model configuration is missing while piloting Formalizer %s.' % self.id)
+				self._meta_['state'] = self._pilot_ontology()
 
-					self._meta_['state'] = self.states.ERR_MODEL_INIT.value
-
-					break
-
-				try:
-					os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '3')
-					os.environ.setdefault('USE_TF', '0')
-
-					from gliner2 import AutoExtractor
-
-				except ImportError:
-					AutoExtractor = None
-
-				library = model_config.get('library', None)
-				if library != 'gliner2' or AutoExtractor is None:
-					self.log_error('Missing gliner2.AutoExtractor or unsupported model library while piloting Formalizer %s.' % self.id)
-
-					self._meta_['state'] = self.states.ERR_MODEL_INIT.value
-
-					break
-
-				self.AutoExtractor = AutoExtractor
-
-				model = model_config.get('model', None)
-				if model is None:
-					self.log_error('Model specification is missing while piloting Formalizer %s.' % self.id)
-
-					self._meta_['state'] = self.states.ERR_MODEL_INIT.value
-
-					break
-
-				map_location = model_config.get('map_location', None)
-				quantize = model_config.get('quantize', None)
-				compile = model_config.get('compile', None)
-
-				args = {}
-				if map_location is not None:
-					args['map_location'] = map_location
-
-				if quantize is not None:
-					args['quantize'] = quantize
-
-				if compile is not None:
-					args['compile'] = compile
-
-				try:
-					with warnings.catch_warnings():
-						warnings.simplefilter('ignore')
-						self._model = self.AutoExtractor.from_pretrained(model, **args)
-
-					self._meta_['state'] = self.states.MODEL_LOADED_OK.value
-
-				except Exception as e:
-					self.log_error('Failed to load model while piloting Formalizer %s: %s' % (self.id, str(e)))
-
-					self._meta_['state'] = self.states.ERR_MODEL_INIT.value
-
-					break
-
-				if just_once:
-					break
-
-			if self._meta_['state'] == self.states.MODEL_LOADED_OK.value:
-				self._ontology = self._find_ontology()
-
-				if self._ontology is None:
-					self._meta_['state'] = self.states.ERR_ONTOLOGY_INIT.value
-					break
-
-				errors = validate_ontology(self._ontology)
-
-				if len(errors) > 0:
-					self._handle_ontology_errors(errors)
-					break
-
-				self._meta_['state'] = self.states.ONTOLOGY_LOADED_OK.value
-
-				if just_once:
+				if self._meta_['state'] < 0 or just_once:
 					break
 
 			if self._meta_['state'] == self.states.ONTOLOGY_LOADED_OK.value:
+				self._meta_['state'] = self._pilot_deciders()
+
+				if self._meta_['state'] < 0 or just_once:
+					break
+
+			if self._meta_['state'] == self.states.DECIDER_LOADED_OK.value:
 				self._meta_['state'] = self.states.READY.value
 
 				if just_once:
 					break
 
 
-	def hint_nodes(self, arguments):
-		""" Identifies nodes in a text from the ontology or some concepts in it.
+	def extract_nodes(self, arguments):
+		""" Answers `extract_nodes`: every mention of a type of the ontology in a text.
 
 		Args:
-			arguments (dict): A dictionary containing the following keys:
-				- 'text' (str): The text from which to identify nodes.
-				- 'concepts' (list): A list of concepts to identify in the text. If empty, all concepts will be considered.
+			arguments (dict): 'text' (str) and optionally 'types' (list of ids) and 'context' (list).
 
 		Returns:
-			(dict): A dictionary where keys are identified nodes and values are their descriptions.
+			(list): One dictionary per mention with 'mention' (the text as it appears), 'type' and 'confidence', or None if the
+				Formalizer cannot answer (see `_answer()`).
 		"""
 
-		if self._meta_['state'] != self.states.READY.value:
-			self.log_error('Formalizer is not ready for hint_nodes.')
-
-			return None
-
-		text = arguments.get('text', None)
-
-		if text is None:
-			self.log_error('Formalizer.hint_nodes() %s called without "text" argument.' % self.id)
-
-			return None
-
-		ntx = self._ontology._graph.networkx
-		schema = {}
-		concepts = arguments.get('concepts', None)
-		if concepts is None:
-			for id, _ in ntx.nodes.data('id'):
-				node = dict(ntx.nodes(data = True))[id]
-				schema[id] = node.get('definition', '')
-		else:
-			for id in concepts:
-				node = dict(ntx.nodes(data = True)).get(id, {})
-				schema[id] = node.get('definition', '')
-
-		schema = self._model.create_schema().entities(schema)
-
-		result = self._model.extract(text, schema)
-
-		return result.get('entities', {})
-
-
-	def hint_edges(self, arguments):
-		""" Identifies edges in a text from the ontology or some concepts in it.
-
-		Args:
-			arguments (dict): A dictionary containing the following keys:
-				- 'text' (str): The text from which to identify edges.
-				- 'concepts' (list): A list of concepts to identify in the text. If empty, all concepts will be considered.
-
-		Returns:
-			(dict): A dictionary where keys are identified edges and values are their descriptions.
-		"""
-
-		if self._meta_['state'] != self.states.READY.value:
-			self.log_error('Formalizer is not ready for hint_edges.')
-
-			return None
-
-		text = arguments.get('text', None)
-
-		if text is None:
-			self.log_error('Formalizer.hint_edges() %s called without "text" argument.' % self.id)
-
-			return None
-
-		ntx = self._ontology._graph.networkx
-
-		format = {}
-		concepts = arguments.get('concepts', None)
-		for src, dst, id, definition in ntx.edges(keys = True, data = 'definition'):
-			if concepts is None or id in concepts:
-				format[definition] = [src, dst]
-
-		result = self._model.extract_json(text, format)
+		result = self._answer('extract_nodes', arguments)
 
 		return result
 
 
-	def is_a(self, arguments):
-		""" Checks if a given concept is a subclass of another concept in the ontology.
+	def match_node(self, arguments):
+		""" Answers `match_node`: whether a mention is a known instance.
 
 		Args:
-			arguments (dict): A dictionary containing the following keys:
-				- 'child' (str): The child concept to check.
-				- 'parent' (str): The parent concept to check against.
+			arguments (dict): 'mention' ({'mention', 'type', 'texts'}), 'node' ({'id', 'description', 'names'}) and optionally
+				'context' (list).
 
 		Returns:
-			(float): Returns a [0..1] score indicating the likelihood that the child is a subclass of the parent.
+			(dict): 'score' (0..1) and 'same' (bool), or None if the Formalizer cannot answer (see `_answer()`).
 		"""
 
-		if self._meta_['state'] != self.states.READY.value:
-			self.log_error('Formalizer is not ready for is_a.')
+		result = self._answer('match_node', arguments)
 
-			return None
+		return result
 
-		# TODO: Implement is_a().
-		return 0
+
+	def extract_edges(self, arguments):
+		""" Answers `extract_edges`: every edge of a relation of the ontology between the nodes of a text.
+
+		Args:
+			arguments (dict): 'text' (str), 'nodes' (list of {'mention', 'id'}) and optionally 'relations' (list of ids) and 'context'
+				(list).
+
+		Returns:
+			(list): One dictionary per edge with 'src', 'relation', 'dst' (ids) and 'confidence', or None if the Formalizer cannot
+				answer (see `_answer()`).
+		"""
+
+		result = self._answer('extract_edges', arguments)
+
+		return result
+
+
+	def validate_initial_graph(self, ntx):
+		""" Checks that an initial graph of instances (such as the one an EvidenceGraph starts from) matches the ontology of the
+		Formalizer and describes every instance.
+
+		The checks are:
+
+		- Every instance is a name under a type of entity of the ontology (e.g., `person|student|Noah Kim` under `person|student`).
+		- Every instance has a `description` that is not empty (e.g., "A science teacher at Riverside High School.").
+		- Every edge has a `relation` that is a relationship of the ontology, and the types of the instances it connects are the `src`
+		and `dst` of that relationship or descendants of them (e.g., a `person|student` can be the `src` of a relationship from
+		`person`).
+
+		Args:
+			ntx (networkx.MultiDiGraph): the initial graph, with the instances as nodes and their relationships as edges. The ontology
+				of the Formalizer must be loaded (it is once the Formalizer is piloted).
+
+		Returns:
+			(list): A list of strings, one for each problem found. It is empty if the initial graph is valid.
+		"""
+
+		errors	= self._validate_instances(ntx)
+		errors += self._check_descriptions(ntx)
+
+		return errors
 
 
 	def close(self, endpoint_locked):
@@ -518,7 +390,219 @@ class Formalizer(Agentic):
 
 		# There is no state to persist, just freeing resources.
 		self._ontology = None
-		self._model	   = None
+		self._deciders = {}
+
+
+	def _answer(self, key, arguments):
+		""" Returns the answer of the Decider of a question, or None (logging why) if the Formalizer is not ready, does not answer the
+		question or the arguments are not those of the question. """
+
+		if self._meta_['state'] != self.states.READY.value:
+			self.log_error('Formalizer %s is not ready for %s.' % (self.id, key))
+
+			return None
+
+		decider = self._deciders.get(key, None)
+
+		if decider is None:
+			self.log_error('Formalizer %s does not answer %s.' % (self.id, key))
+
+			return None
+
+		question, problems = self._question(key, arguments)
+
+		for problem in problems:
+			self.log_error('Invalid arguments of %s in Formalizer %s: %s' % (key, self.id, problem))
+
+		if len(problems) > 0:
+			return None
+
+		capability = decider.meta['capabilities'][0]['function']['name']
+		request	   = {'name': capability, 'arguments': question}
+		response   = decider.run(request)
+
+		return response['message']
+
+
+	def _question(self, key, arguments):
+		""" Returns the arguments of the Question for the Decider and the problems found: those of the arguments or, if they have none,
+		those of translating them. """
+
+		problems = self._argument_problems(key, arguments)
+
+		if len(problems) > 0:
+			return None, problems
+
+		question, problems = self._translate(key, arguments)
+
+		return question, problems
+
+
+	def _translate(self, key, arguments):
+		""" Returns the arguments of the Question for the Decider, completed with the ontology, and the problems found (an id that is
+		not in the ontology). """
+
+		if key == 'extract_nodes':
+			return self._translate_extract_nodes(arguments)
+
+		if key == 'extract_edges':
+			return self._translate_extract_edges(arguments)
+
+		return self._translate_match_node(arguments)
+
+
+	def _translate_extract_nodes(self, arguments):
+		""" Returns the arguments of `extract_nodes` for the Decider, with the types of the ontology asked for, and the problems found. """
+
+		ids				   = arguments.get('types', None)
+		concepts, problems = self._ontology_types(ids)
+
+		question = {'text': arguments['text'], 'ontology': {'types': concepts}}
+		self._copy_context(arguments, question)
+
+		return question, problems
+
+
+	def _translate_extract_edges(self, arguments):
+		""" Returns the arguments of `extract_edges` for the Decider, with the relations of the ontology asked for, and the problems
+		found. """
+
+		ids					= arguments.get('relations', None)
+		relations, problems = self._ontology_relations(ids)
+		problems		   += self._node_id_problems(arguments['nodes'])
+
+		question = {'text': arguments['text'], 'nodes': arguments['nodes'], 'ontology': {'relations': relations}}
+		self._copy_context(arguments, question)
+
+		return question, problems
+
+
+	def _translate_match_node(self, arguments):
+		""" Returns the arguments of `match_node` for the Decider, with the definition of the type of the mention, and the problems
+		found. """
+
+		mention = dict(arguments['mention'])
+		concept = mention['type']
+		ntx		= self._ontology._graph.networkx
+
+		if concept not in ntx.nodes:
+			problem = 'Type "%s" of the mention is not in the ontology.' % concept
+
+			return None, [problem]
+
+		definition			  = ntx.nodes[concept].get('definition', None)
+		mention['definition'] = self._definition_text(definition)
+
+		question = {'mention': mention, 'node': arguments['node']}
+		self._copy_context(arguments, question)
+
+		return question, []
+
+
+	def _node_id_problems(self, nodes):
+		""" Returns a problem for every node whose id is not a type of the ontology, "|" and a name (e.g., "person|teacher|Elena Ruiz"). """
+
+		ntx = self._ontology._graph.networkx
+
+		problems = []
+		for position, node in enumerate(nodes):
+			index = node['id']
+			if not isinstance(index, str):
+				problem = 'Argument "nodes[%d]" has an id that is not a text.' % position
+				problems.append(problem)
+				continue
+
+			concept = AgenticGraph.parent_of(index)
+			if concept not in ntx.nodes:
+				problem = 'Argument "nodes[%d]" has id "%s", which is not a type of the ontology, "|" and a name.' % (position, index)
+				problems.append(problem)
+
+		return problems
+
+
+	def _copy_context(self, arguments, question):
+		""" Copies the context of the arguments, if any, to the question. """
+
+		if 'context' in arguments:
+			question['context'] = arguments['context']
+
+
+	def _ontology_types(self, ids):
+		""" Returns the types of the ontology with the given ids (all of them if ids is None), as a list of {'id', 'definition'}, and a
+		problem for every id that is not a type of the ontology. """
+
+		ntx = self._ontology._graph.networkx
+
+		if ids is None:
+			ids = list(ntx.nodes)
+
+		concepts = []
+		problems = []
+		for index in ids:
+			if index not in ntx.nodes:
+				problems.append('Type "%s" is not in the ontology.' % index)
+				continue
+
+			definition = ntx.nodes[index].get('definition', None)
+			concept	   = {'id': index, 'definition': self._definition_text(definition)}
+			concepts.append(concept)
+
+		return concepts, problems
+
+
+	def _ontology_relations(self, ids):
+		""" Returns the relations of the ontology with the given ids (all of them if ids is None), as a list of {'id', 'src', 'dst',
+		'definition'}, and a problem for every id that is not a relation of the ontology. """
+
+		ntx		  = self._ontology._graph.networkx
+		relations = {}
+		for src, dst, index, definition in ntx.edges(keys = True, data = 'definition'):
+			relation		 = {'id': index, 'src': src, 'dst': dst, 'definition': self._definition_text(definition)}
+			relations[index] = relation
+
+		if ids is None:
+			ids = list(relations)
+
+		result	 = []
+		problems = []
+		for index in ids:
+			if index not in relations:
+				problems.append('Relation "%s" is not in the ontology.' % index)
+				continue
+
+			result.append(relations[index])
+
+		return result, problems
+
+
+	def _definition_text(self, value):
+		""" Returns a definition if it is a text, or an empty string otherwise (missing, or NaN from an empty cell of a .csv file). """
+
+		if isinstance(value, str):
+			return value
+
+		return ''
+
+
+	def _pilot_ontology(self):
+		""" Finds and validates the ontology and returns the new state: ONTOLOGY_LOADED_OK or, logging every problem, ERR_ONTOLOGY_INIT. """
+
+		ontology = self._find_ontology()
+
+		if ontology is None:
+			return self.states.ERR_ONTOLOGY_INIT.value
+
+		errors = self._validate_ontology(ontology)
+
+		for error in errors:
+			self.log_error('Invalid ontology in Formalizer %s: %s' % (self.id, error))
+
+		if len(errors) > 0:
+			return self.states.ERR_ONTOLOGY_INIT.value
+
+		self._ontology = ontology
+
+		return self.states.ONTOLOGY_LOADED_OK.value
 
 
 	def _find_ontology(self):
@@ -531,7 +615,9 @@ class Formalizer(Agentic):
 
 			return None
 
-		key = '%s/%s_%s' % (self.id.split('/')[0], AgenticGraph(schema = None, extra_args = None).id, name)
+		endpoint_name = self.id.split('/')[0]
+		class_name	  = AgenticGraph(schema = None, extra_args = None).id
+		key			  = '%s/%s_%s' % (endpoint_name, class_name, name)
 
 		if key not in self.tools:
 			self.log_error('Tool with key "%s" not found while piloting Formalizer %s.' % (key, self.id))
@@ -541,21 +627,82 @@ class Formalizer(Agentic):
 		return self.tools[key]
 
 
-	def _handle_ontology_errors(self, errors):
-		""" Logs every problem found by `validate_ontology()` and sets the `ERR_ONTOLOGY_INIT` state.
+	def _pilot_deciders(self):
+		""" Finds the Deciders and returns the new state: DECIDER_LOADED_OK or, logging every problem, ERR_DECIDER_INIT. """
 
-		Args:
-			errors (list): The problems found, as returned by `validate_ontology()`.
-		"""
+		keys = self._configured_questions()
 
-		for error in errors:
-			self.log_error('Invalid ontology in Formalizer %s: %s' % (self.id, error))
+		if len(keys) == 0:
+			self.log_error('Formalizer %s answers no question: configure at least one of %s.' % (self.id, ', '.join(self.QUESTION_KEYS)))
 
-		self._meta_['state'] = self.states.ERR_ONTOLOGY_INIT.value
+			return self.states.ERR_DECIDER_INIT.value
+
+		deciders = {}
+		for key in keys:
+			decider = self._find_decider(key)
+			if decider is not None:
+				deciders[key] = decider
+
+		if len(deciders) < len(keys):
+			return self.states.ERR_DECIDER_INIT.value
+
+		self._deciders = deciders
+
+		return self.states.DECIDER_LOADED_OK.value
+
+
+	def _find_decider(self, key):
+		""" Returns the Decider configured for a question among the tools, or None (logging why) if it is not found, it answers another
+		question or it is not ready. """
+
+		name	= self.conf[key]
+		decider = self._decider_tool(name)
+
+		if decider is None:
+			self.log_error('Decider "%s" of %s not found in the tools of Formalizer %s.' % (name, key, self.id))
+
+			return None
+
+		expected = key.upper()
+		if decider.question != expected:
+			self.log_error('Decider "%s" answers %s, not %s, in Formalizer %s.' % (name, decider.question, expected, self.id))
+
+			return None
+
+		state = decider.meta['state']
+		if state != DeciderState.READY.value:
+			self.log_error('Decider "%s" of %s is not ready (state %d) in Formalizer %s.' % (name, key, state, self.id))
+
+			return None
+
+		return decider
+
+
+	def _decider_tool(self, name):
+		""" Returns the Decider with a name among the tools, or None if there is none. """
+
+		for tool in self.tools.values():
+			if isinstance(tool, Decider) and tool.name == name:
+				return tool
+
+		return None
+
+
+	def _configured_questions(self):
+		""" Returns the keys of the questions with a Decider (a key of the configuration that is not null), in the order of Question. """
+
+		keys = []
+		for key in self.QUESTION_KEYS:
+			name = self.conf.get(key, None)
+			if name is not None:
+				keys.append(key)
+
+		return keys
 
 
 	def _capabilities(self):
-		""" Returns the capabilities of the Formalizer.
+		""" Returns the capabilities of the Formalizer: those of the questions configured, named after the Formalizer (e.g.,
+		`extract_nodes_Formalizer`).
 
 		Returns:
 			(list): A list of capabilities, each represented as a dictionary with the following keys:
@@ -571,103 +718,248 @@ class Formalizer(Agentic):
 				* 'returns': A dictionary with 'type' and 'items'
 		"""
 
-		name_hint_nodes = 'hint_nodes_%s' % self.name
-		name_hint_edges = 'hint_edges_%s' % self.name
-		name_is_a		= 'is_a_%s' % self.name
+		self.call = {}
 
-		self.call = {name_hint_nodes: self.hint_nodes, name_hint_edges: self.hint_edges, name_is_a: self.is_a}
+		capabilities = []
+		for key in self._configured_questions():
+			capability = deepcopy(self.FUNCTIONS[key])
+			name	   = capability['function']['name'] % self.name
+			capability['function']['name'] = name
 
-		return [
-			{
-				'type': 'function',
-				'function': {
-					'name': name_hint_nodes,
-					'description': 'Identify nodes in a text from the ontology or some concepts in it.',
-					'parameters': {
-						'type': 'object',
-						'properties': {
-							'text': {
-								'type': 'string',
-								'description': 'Text from which to identify nodes.'
-							},
-							'concepts': {
-								'type': 'array',
-								'items': {
-									'type': 'string'
-								},
-								'description': 'List of concepts to identify in the text. If empty, all concepts will be considered.'
-							}
-						},
-						'required': ['text']
-					},
-					'returns': {
-						'type': 'dict',
-						'items': {
-							'key': 'description'
-						}
-					}
-				}
-			},
-			{
-				'type': 'function',
-				'function': {
-					'name': name_hint_edges,
-					'description': 'Identify edges in a text from the ontology or some concepts in it.',
-					'parameters': {
-						'type': 'object',
-						'properties': {
-							'text': {
-								'type': 'string',
-								'description': 'Text from which to identify edges.'
-							},
-							'concepts': {
-								'type': 'array',
-								'items': {
-									'type': 'string'
-								},
-								'description': 'List of concepts to identify in the text. If empty, all concepts will be considered.'
-							}
-						},
-						'required': ['text']
-					},
-					'returns': {
-						'type': 'dict',
-						'items': {
-							'key': 'description'
-						}
-					}
-				}
-			},
-			{
-				'type': 'function',
-				'function': {
-					'name': name_is_a,
-					'description': 'Determine if a given concept is a type of another concept in the ontology.',
-					'parameters': {
-						'type': 'object',
-						'properties': {
-							'text': {
-								'type': 'string',
-								'description': 'Text from which to determine the relationship between concepts.'
-							},
-							'concept': {
-								'type': 'string',
-								'description': 'The concept to check.'
-							},
-							'parent_concept': {
-								'type': 'string',
-								'description': 'The parent concept to check against.'
-							}
-						},
-						'required': ['text', 'concept', 'parent_concept']
-					},
-					'returns': {
-						'type': 'number',
-						'description': 'A numerical score (0..1) indicating the confidence.',
-						'score': {
-							'type': 'number'
-						}
-					}
-				}
-			}
-		]
+			self.call[name] = key
+			capabilities.append(capability)
+
+		return capabilities
+
+
+	def _argument_problems(self, key, arguments):
+		""" Returns the problems of the arguments of a question: a required one is missing, one is unknown or one has another type. """
+
+		if type(arguments) is not dict:
+			return ['The arguments must be a dictionary.']
+
+		parameters = self.FUNCTIONS[key]['function']['parameters']
+		properties = parameters['properties']
+
+		problems = []
+		for name in parameters['required']:
+			if name not in arguments:
+				problems.append('Missing argument "%s".' % name)
+
+		for name, value in arguments.items():
+			problem = self._argument_problem(name, value, properties)
+			if problem is not None:
+				problems.append(problem)
+				continue
+
+			problems += self._field_problems(name, value, properties[name])
+
+		return problems
+
+
+	def _argument_problem(self, name, value, properties):
+		""" Returns the problem of one argument (unknown or of another type than its property), or None if it has none. """
+
+		parameter = properties.get(name, None)
+
+		if parameter is None:
+			return 'Unknown argument "%s".' % name
+
+		expected = self.ARGUMENT_TYPES[parameter['type']]
+
+		if not isinstance(value, expected):
+			return 'Argument "%s" must be of type %s.' % (name, parameter['type'])
+
+		return None
+
+
+	def _field_problems(self, name, value, parameter):
+		""" Returns the problems of the fields of an argument of the right type: a required field missing from an object, or from an
+		object in an array (e.g., the "mention" of the argument 'mention' of `match_node`), or an item of another type. """
+
+		if parameter['type'] == 'object':
+			required = parameter.get('required', [])
+			problems = self._missing_fields(name, value, required)
+
+			return problems
+
+		if parameter['type'] == 'array':
+			problems = self._item_problems(name, value, parameter['items'])
+
+			return problems
+
+		return []
+
+
+	def _item_problems(self, name, items, item_parameter):
+		""" Returns the problems of the items of an array argument: an item of another type or an object that misses a required field. """
+
+		expected = self.ARGUMENT_TYPES[item_parameter['type']]
+		required = item_parameter.get('required', [])
+
+		problems = []
+		for position, item in enumerate(items):
+			label = '%s[%d]' % (name, position)
+			if not isinstance(item, expected):
+				problems.append('Argument "%s" must be of type %s.' % (label, item_parameter['type']))
+				continue
+
+			problems += self._missing_fields(label, item, required)
+
+		return problems
+
+
+	def _missing_fields(self, label, value, required):
+		""" Returns a problem for every required field missing from an object argument. """
+
+		problems = []
+		for field in required:
+			if field not in value:
+				problems.append('Argument "%s" is missing "%s".' % (label, field))
+
+		return problems
+
+
+	def _validate_ontology(self, ontology):
+		""" Checks that an ontology (entities as nodes and relationships as edges between them) is coherent.
+
+		The checks are:
+
+		- Every entity has its parent (the id without its last `|` level) defined.
+		- Every relationship has its parent defined (e.g., `works_on` for `works_on|leads`).
+		- The `src` and `dst` of a relationship are those of its parent or descendants of them (e.g., `works_on|leads` can go from
+		`person|student` if `works_on` goes from `person`).
+
+		That ids are unique and that the `src` and `dst` of every relationship are entities of the ontology is already checked when it
+		is loaded (see [`AgenticGraph.graph_from_files()`][mercury.graph.evidence.AgenticGraph.graph_from_files]).
+
+		Args:
+			ontology (AgenticGraph): the ontology. It must be loaded (piloted) before being validated, otherwise that is the only
+				problem reported.
+
+		Returns:
+			(list): A list of strings, one for each problem found. It is empty if the ontology is valid.
+		"""
+
+		if ontology._graph is None:
+			return ['Ontology "%s" is not loaded.' % ontology.name]
+
+		ntx		  = ontology._graph.networkx
+		relations = self._relation_ends(ntx)
+
+		errors  = self._check_parents(set(ntx.nodes), 'Entity', ontology.name)
+		errors += self._check_parents(set(relations), 'Relationship', ontology.name)
+		errors += self._check_relation_inheritance(relations)
+
+		return errors
+
+
+	def _validate_instances(self, ntx):
+		""" Returns the problems of a graph of instances that does not match the ontology: an instance that is not under a type of entity
+		of the ontology, or an edge without a relationship of the ontology or between instances of other types. """
+
+		types	  = set(self._ontology._graph.networkx.nodes)
+		relations = self._relation_ends(self._ontology._graph.networkx)
+
+		return self._check_instances(ntx, types) + self._check_instance_edges(ntx, relations)
+
+
+	def _check_descriptions(self, ntx):
+		""" Returns an error for every instance in ntx without a description or with an empty one. """
+
+		errors = []
+		for index, description in sorted(ntx.nodes(data = 'description')):
+			if not self._is_text(description):
+				errors.append('Instance "%s" has no description: the initial graph needs one for every instance.' % index)
+
+		return errors
+
+
+	def _is_text(self, value):
+		""" Returns True if value is a string that is not empty or only spaces (an empty cell of a .csv file is read as NaN). """
+
+		if not isinstance(value, str):
+			return False
+
+		return value.strip() != ''
+
+
+	def _check_instances(self, ntx, types):
+		""" Returns an error for every instance in ntx that is not under a type of entity in types. """
+
+		errors = []
+		for index in sorted(ntx.nodes):
+			if AgenticGraph.parent_of(index) is None:
+				errors.append('Instance "%s" has no type: its id must start with a type of entity of the ontology.' % index)
+			elif AgenticGraph.parent_of(index) not in types:
+				errors.append('Instance "%s" is of type "%s", which is not in the ontology.' % (index, AgenticGraph.parent_of(index)))
+
+		return errors
+
+
+	def _check_instance_edges(self, ntx, relations):
+		""" Returns the errors of every edge in ntx, sorted by edge id. """
+
+		errors = []
+		for src, dst, key, relation in sorted(ntx.edges(keys = True, data = 'relation'), key = lambda edge: str(edge[2])):
+			errors += self._check_instance_edge(src, dst, key, relation, relations)
+
+		return errors
+
+
+	def _check_instance_edge(self, src, dst, key, relation, relations):
+		""" Returns the errors of one edge: a missing or unknown relation, or instances of types the relation does not connect. """
+
+		if not isinstance(relation, str):
+			return ['Edge "%s" has no relation.' % key]
+
+		if relation not in relations:
+			return ['Edge "%s" has relation "%s", which is not in the ontology.' % (key, relation)]
+
+		errors = []
+		for end, instance, expected in zip(('src', 'dst'), (src, dst), relations[relation]):
+			if AgenticGraph.parent_of(instance) is not None and not AgenticGraph.descends_from(AgenticGraph.parent_of(instance), expected):
+				errors.append('Edge "%s": its %s "%s" is not a "%s" as required by "%s".' % (key, end, instance, expected, relation))
+
+		return errors
+
+
+	def _relation_ends(self, ntx):
+		""" Returns a dictionary of relationship id: (src, dst) of the ontology ntx. """
+
+		return {key: (src, dst) for src, dst, key in ntx.edges(keys = True)}
+
+
+	def _check_relation_inheritance(self, relations):
+		""" Returns an error for every src or dst of a relationship that is not that of its parent or a descendant of it. """
+
+		errors = []
+		for index, ends in sorted(relations.items()):
+			parent = AgenticGraph.parent_of(index)
+			if parent in relations:
+				errors += self._check_inherited_ends(index, ends, parent, relations[parent])
+
+		return errors
+
+
+	def _check_inherited_ends(self, index, ends, parent, parent_ends):
+		""" Returns an error for each end of a relationship that does not descend from the same end of its parent. """
+
+		errors = []
+		for end, concept, expected in zip(('src', 'dst'), ends, parent_ends):
+			if not AgenticGraph.descends_from(concept, expected):
+				msg = 'Relationship "%s" has %s "%s", which is not a "%s" as required by its parent "%s".'
+				errors.append(msg % (index, end, concept, expected, parent))
+
+		return errors
+
+
+	def _check_parents(self, indices, kind, ontology):
+		""" Returns an error for every index whose parent is not in indices. kind and ontology name them in the messages. """
+
+		errors = []
+		for index in sorted(indices):
+			if AgenticGraph.parent_of(index) is not None and AgenticGraph.parent_of(index) not in indices:
+				errors.append('%s "%s" has no parent "%s" in %s.' % (kind, index, AgenticGraph.parent_of(index), ontology))
+
+		return errors
