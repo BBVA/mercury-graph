@@ -1,0 +1,104 @@
+{
+// NOTE on EDITING:
+// ----------------
+// jsonc is JSON with comments. All comments are full line starting with //. The entire line is removed before parsing.
+// You can safely use // inside a url just not at the start of a line.
+//
+// Nesting from external files:
+// ----------------------------
+// You can use the special key "$ref" to include a JSON file from the local filesystem. The value of "$ref" is a relative path to the file.
+//
+
+	// A Decider is a model that answers one specific question from the questions supported by the Formalizer. The Formalizer delegates
+	// the question to the appropriate Decider. In this file, we define all the available Deciders.
+	"NodesGLiNER2": {
+		// The name of the Decider, used for identification within the system.
+		"name": "NodesGLiNER2",
+
+		// This is a class in mercury.graph.evidence.deciders (You can use custom Agentics too.)
+		"class_name": "XNodesGl2Decider",
+
+		// In case the Decider is a custom Agentic, you must provide the path to the Python file that contains the class.
+		// If the Decider is part of mercury-graph, just leave it as null. You can define either absolute paths with 'path' or relative
+		// to the project with '$path'.
+		"path": null,
+
+		"extra_args": {
+			// The description will be exposed via the Agentic API. It can be a string or a list of strings.
+			"description": "This Decider extracts entities from text using the GLiNER2 model.",
+
+			// Since August 2026, 2.5 is the current architecture (boundary architecture), use "small" (instead of "base") if
+			// you have limited resources or "multi" for multilingual support.
+			"model": "fastino/gliner2.5-base-v1",
+
+			// Use these options with care! If not null, they will be passed to AutoExtractor.from_pretrained() as arguments.
+			// "map_location": "cuda" may actually slow down and interfere with the Agent's use of the GPU.
+			"map_location": null,
+
+			// This may only work on the GPU, set it to true if you know what you are doing.
+			"quantize": null,
+
+			// This may only work on the GPU, set it to true if you know what you are doing.
+			"compile": null
+		},
+		// A Decider does not use other Agentic tools directly. This should be null.
+		"tools": []
+	},
+	// MatchNodeLaya answers match_node (whether a mention is a known instance) with a local Laya model. Laya is not installed with
+	// mercury-graph and requires Python 3.10 or later: to use it, run `pip install laya`, uncomment this Decider and set it as
+	// "match_node" of the Formalizer (in formalizers.jsonc).
+	// "MatchNodeLaya": {
+	// 	"name": "MatchNodeLaya",
+	// 	"class_name": "MatchNodeLayaDecider",
+	// 	"path": null,
+	//
+	// 	"extra_args": {
+	// 		"description": "This Decider decides whether a mention is a known instance using a local Laya model.",
+	//
+	// 		// "typed-decisions" (a subfolder of the model) is another checkpoint of Laya.
+	// 		"model": "convaiinnovations/laya",
+	// 		"subfolder": null,
+	//
+	// 		// The score (the probability of yes) from which the mention is the known instance.
+	// 		"threshold": 0.5
+	// 	},
+	// 	"tools": []
+	// },
+	"EdgesGLiNER2": {
+		"name": "EdgesGLiNER2",
+
+		"class_name": "XEdgesGl2Decider",
+		"path": null,
+
+		"extra_args": {
+			"description": "This Decider extracts relationships from text using the GLiNER2 model.",
+			"model": "fastino/gliner2.5-base-v1",
+			"map_location": null,
+			"quantize": null,
+			"compile": null
+		},
+		"tools": []
+	},
+	// Unlike Laya, this is not commented out because it doesn't require any external library. But it will only work if you have a
+	// valid api key and you set the environment variable JEV_API_KEY to 'apikey_xxx' that is accepted by the JEV API and have
+	// https access to the url.
+	"MatchNodeJEV": {
+		"name": "MatchNodeJEV",
+		"class_name": "MatchNodeJevDecider",
+		"path": null,
+
+		"extra_args": {
+			"description": "This Decider decides whether a mention is a known instance using a remote JEV call.",
+
+			// The url of the JEV API.
+			"url": "https://api.typesafe.ai/v1/systemone",
+
+			// How to get the api key. Only method supported for now is from an environment variable named JEV_API_KEY.
+			"api_key_storage": "env:JEV_API_KEY",
+
+			// The score (the probability of yes) from which the mention is the known instance.
+			"threshold": 0.5
+		},
+		"tools": []
+	}
+}

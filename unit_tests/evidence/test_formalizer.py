@@ -1,473 +1,445 @@
-import shutil
-import sys
-import types
-
-from pathlib import Path
-
 import networkx as nx
-import pandas as pd
 import pytest
 
-from mercury.graph.evidence import AgenticGraph, Endpoint, Formalizer
+from mercury.graph.evidence import AgenticGraph, Decider, Formalizer, MultiGraph
 from mercury.graph.evidence.agentic import AgenticRunInvalidRequest
+from mercury.graph.evidence.decider import DeciderState
 from mercury.graph.evidence.formalizer import FormalizerState
 
 
-def _ontology(directory, name, nodes, edges = None):
-	"""Return a ready AgenticGraph loaded from tab separated .csv files written in directory.
+ENTITY_TYPES = (
+	('person', 'A person.'),
+	('person|teacher', 'A teacher.'),
+	('organization', 'An organization.'),
+	('organization|school', None)
+)
 
-	Args:
-		directory (pathlib.Path): where the .csv files are written (typically pytest's tmp_path).
-		name (str): the name of the ontology.
-		nodes (pandas.DataFrame): the initial nodes, with an 'id' column.
-		edges (pandas.DataFrame): the optional initial edges, with 'src', 'dst' and 'id' columns.
-	"""
-	extra_args = {}
-	for kind, data in (('nodes', nodes), ('edges', edges)):
-		if data is not None:
-			path = directory / ('%s_%s.csv' % (name, kind))
-			data.to_csv(path, sep = '\t', index = False)
-			extra_args[kind] = {'type': 'csv', 'path': str(path)}
-	graph = AgenticGraph(schema = name, extra_args = extra_args)
-	graph.pilot(graph.states.READY.value)
-	assert graph.meta['state'] == graph.states.READY.value
+RELATION_TYPES = (
+	('works_at', 'person', 'organization', 'Employment.'),
+	('works_at|teaches_at', 'person|teacher', 'organization|school', None)
+)
+
+QUESTIONS = {'extract_nodes': 'nodes', 'match_node': 'matcher', 'extract_edges': 'edges'}
+
+ANSWERS = {
+	'extract_nodes': [{'mention': 'Ada', 'type': 'person', 'confidence': 0.9}],
+	'match_node': {'score': 0.8, 'same': True},
+	'extract_edges': [{'src': 'person|Ada', 'relation': 'works_at', 'dst': 'organization|School', 'confidence': 0.7}]
+}
+
+
+class StubDecider(Decider):
+	"""Return a configured answer and record the question sent by a Formalizer."""
+
+	def __init__(self, schema, question, answer = None, ready = True):
+		"""Initialize a Decider with a question key, answer, and optional ready state."""
+		super().__init__(schema = schema, extra_args = {})
+		self.question = question
+		self.answer = answer
+		self.requests = []
+		self._meta_ = self._meta()
+		if ready:
+			self._meta_['state'] = DeciderState.READY.value
+
+	def _run(self, request):
+		"""Record a request and return the configured answer in a Decider response."""
+		self.requests.append(request)
+		return {'finish_reason': 'stop', 'message': self.answer}
+
+	def _dry_run(self, request):
+		"""Accept requests without running the stub."""
+		return {'status': 0, 'description': 'Valid request.'}
+
+
+def _ontology(nodes = ENTITY_TYPES, relations = RELATION_TYPES, loaded = True):
+	"""Build an AgenticGraph whose NetworkX data is controlled by this test."""
+	graph = AgenticGraph(schema = 'ontology', extra_args = {})
+	if loaded:
+		ntx = nx.MultiDiGraph()
+		for index, definition in nodes:
+			ntx.add_node(index, definition = definition)
+		for index, src, dst, definition in relations:
+			ntx.add_edge(src, dst, key = index, definition = definition)
+		graph._graph = MultiGraph(data = ntx)
+		graph._meta_['state'] = graph.states.READY.value
 	return graph
 
 
-def _multigraph(directory, entities, relations = ()):
-	"""Return an ontology with entity ids as nodes and (id, src, dst) tuples as edges, all of them with a definition."""
-	nodes = pd.DataFrame({'id': list(entities), 'definition': ['Definition of %s.' % i for i in entities]})
-	edges = pd.DataFrame(list(relations), columns = ['id', 'src', 'dst'])
-	edges['definition'] = ['Definition of %s.' % i for i in edges['id']]
-	return _ontology(directory, 'ontology', nodes, edges if len(relations) > 0 else None)
-
-
-class DummySchema:
-	"""Record the entity schema supplied to the model."""
-
-	def __init__(self, model):
-		"""Keep the owning model to expose requested schemas to assertions."""
-		self.model = model
-
-	def entities(self, schema):
-		"""Store and return the entity schema expected by DummyModel.extract."""
-		self.model.entity_schema = schema
-		return schema
-
-
-class DummyModel:
-	"""Small deterministic replacement for the GLiNER extractor."""
-
-	loaded = []
-	fail_loading = False
-
-	@classmethod
-	def from_pretrained(cls, model, **arguments):
-		"""Create a model or reproduce an extractor load failure."""
-		cls.loaded.append((model, arguments))
-		if cls.fail_loading:
-			raise RuntimeError('cannot load')
-		return cls()
-
-	def create_schema(self):
-		"""Return a schema recorder for entity extraction."""
-		return DummySchema(self)
-
-	def extract(self, text, schema):
-		"""Return entities along with the supplied text and schema."""
-		return {'entities': {'text': text, 'schema': schema}}
-
-	def extract_json(self, text, format):
-		"""Return the relationship format supplied by the Formalizer."""
-		return {'text': text, 'format': format}
-
-
-def set_gliner_extractor(monkeypatch, extractor):
-	"""Makes Formalizer's deferred GLiNER import return the supplied extractor.
-
-	Args:
-		monkeypatch (pytest.MonkeyPatch): pytest fixture used to restore the module cache.
-		extractor (type): class returned by importing ``gliner2.AutoExtractor``.
-	"""
-	module = types.ModuleType('gliner2')
-	module.AutoExtractor = extractor
-	monkeypatch.setitem(sys.modules, 'gliner2', module)
-
-
-def _configuration(**extra):
-	"""Return a complete Formalizer configuration, optionally extended by extra."""
-	conf = {
-		'description': ['Extract', 'evidence'],
-		'model': {'library': 'gliner2', 'model': 'dummy', 'map_location': 'cpu', 'quantize': True, 'compile': False},
-		'ontology': 'ontology'
-	}
-	conf.update(extra)
-	return conf
-
-
-def _ready_formalizer(monkeypatch, directory):
-	"""Build a ready Formalizer with a deterministic model and an ontology of two entities and one relationship."""
-	set_gliner_extractor(monkeypatch, DummyModel)
-	DummyModel.loaded = []
-	DummyModel.fail_loading = False
-	formalizer = Formalizer(schema = 'test', extra_args = _configuration())
-	formalizer.tools['formalizer_test/agentic_graph_ontology'] = _multigraph(directory, ('person', 'place'), (('located', 'person', 'place'),))
-	formalizer.pilot(FormalizerState.READY.value)
+def _formalizer(questions = None, ontology = None, deciders = (), logger = None):
+	"""Build a Formalizer and attach the supplied ontology and Decider tools."""
+	conf = {'ontology': 'ontology'}
+	if questions is not None:
+		conf.update(questions)
+	formalizer = Formalizer(schema = 'sample', extra_args = conf, logger = logger)
+	if ontology is not None:
+		formalizer.tools['%s/agentic_graph_ontology' % formalizer.id] = ontology
+	for decider in deciders:
+		formalizer.tools[decider.id] = decider
 	return formalizer
 
 
-def test_formalizer_initialization_and_calls():
-	"""Exercise initial metadata, capability registration, and invalid calls."""
-	Formalizer(schema = None, extra_args = {})
-	formalizer = Formalizer(schema = 'any', extra_args = {'description': ['One', 'Two']})
-	assert type(formalizer) is Formalizer
-	assert formalizer.conf == {'description': ['One', 'Two']}
-	assert formalizer.meta['description'] == 'One\nTwo'
-	assert len(formalizer.meta['capabilities']) == 3
-	assert formalizer._dry_run({'cmd': 'test'}) == {'status': 0, 'description': 'Valid request.'}
-
-	with pytest.raises(KeyError):
-		formalizer.run({'cmd': 'test'})
-
-	with pytest.raises(AgenticRunInvalidRequest):
-		formalizer._run({'name': 'missing', 'function': 'missing', 'arguments': {}})
-
-
-def test_formalizer_pilot_model_outcomes(monkeypatch):
-	"""Cover missing, unsupported, incomplete, and failed model initialization."""
-	missing = Formalizer(schema = 'missing', extra_args = {}, logger = [])
-	missing.pilot(100)
-	assert missing.meta['state'] == FormalizerState.ERR_MODEL_INIT.value
-
-	unsupported = Formalizer(schema = 'unsupported', extra_args = {'model': {'library': 'other', 'model': 'x'}}, logger = [])
-	unsupported.pilot(100)
-	assert unsupported.meta['state'] == FormalizerState.ERR_MODEL_INIT.value
-
-	no_model = Formalizer(schema = 'no_model', extra_args = {'model': {'library': 'gliner2'}}, logger = [])
-	no_model.pilot(100)
-	assert no_model.meta['state'] == FormalizerState.ERR_MODEL_INIT.value
-
-	set_gliner_extractor(monkeypatch, DummyModel)
-	DummyModel.fail_loading = True
-	failed = Formalizer(schema = 'failed', extra_args = _configuration(), logger = [])
-	failed.pilot(100)
-	assert failed.meta['state'] == FormalizerState.ERR_MODEL_INIT.value
-	failed.pilot(100)
-	assert len(failed.logger) == 2
-
-
-def test_formalizer_pilot_ontology_outcomes(monkeypatch):
-	"""Cover stepwise piloting and the ontology configuration failures."""
-	set_gliner_extractor(monkeypatch, DummyModel)
-	DummyModel.loaded = []
-	DummyModel.fail_loading = False
-	stepwise = Formalizer(schema = 'stepwise', extra_args = _configuration())
-	stepwise.pilot(100, just_once = True)
-	assert stepwise.meta['state'] == FormalizerState.MODEL_LOADED_OK.value
-	stepwise.pilot(100, just_once = True)
-	assert stepwise.meta['state'] == FormalizerState.ERR_ONTOLOGY_INIT.value
-
-	no_ontology = Formalizer(schema = 'none', extra_args = _configuration(ontology = None), logger = [])
-	no_ontology.pilot(100)
-	assert no_ontology.meta['state'] == FormalizerState.ERR_ONTOLOGY_INIT.value
-	assert '"ontology" is mandatory' in no_ontology.logger[-1]['error']
-
-	missing_tool = Formalizer(schema = 'tool', extra_args = _configuration(ontology = 'people'), logger = [])
-	missing_tool.pilot(100)
-	assert missing_tool.meta['state'] == FormalizerState.ERR_ONTOLOGY_INIT.value
-	assert 'agentic_graph_people' in missing_tool.logger[-1]['error']
-
-
-def test_formalizer_pilot_ready_exposes_every_capability(monkeypatch, tmp_path):
-	"""A ready Formalizer has loaded its model and exposes all its capabilities."""
-	formalizer = _ready_formalizer(monkeypatch, tmp_path)
+def _ready_formalizer(questions = None, ontology = None, logger = None):
+	"""Return a ready Formalizer and the stub Deciders configured for its questions."""
+	if questions is None:
+		questions = QUESTIONS
+	if ontology is None:
+		ontology = _ontology()
+	deciders = {}
+	for key, name in questions.items():
+		if name is not None:
+			deciders[key] = StubDecider(name, key.upper(), ANSWERS[key])
+	formalizer = _formalizer(questions, ontology, deciders.values(), logger)
+	formalizer.pilot(FormalizerState.READY.value)
 	assert formalizer.meta['state'] == FormalizerState.READY.value
-	assert DummyModel.loaded == [('dummy', {'map_location': 'cpu', 'quantize': True, 'compile': False})]
-	assert [capability['function']['name'] for capability in formalizer.meta['capabilities']] == ['hint_nodes_test', 'hint_edges_test', 'is_a_test']
+	return formalizer, deciders
 
 
-def test_formalizer_pilot_just_once_reaches_each_stage(monkeypatch, tmp_path):
-	"""Stop after model, ontology, and ready transitions when requested."""
-	set_gliner_extractor(monkeypatch, DummyModel)
-	DummyModel.fail_loading = False
-	formalizer = Formalizer(schema = 'staged', extra_args = _configuration())
-	formalizer.tools['formalizer_staged/agentic_graph_ontology'] = _multigraph(tmp_path, ('person',))
-	formalizer.pilot(FormalizerState.READY.value, just_once = True)
-	assert formalizer.meta['state'] == FormalizerState.MODEL_LOADED_OK.value
-	formalizer.pilot(FormalizerState.READY.value, just_once = True)
-	assert formalizer.meta['state'] == FormalizerState.ONTOLOGY_LOADED_OK.value
-	formalizer.pilot(FormalizerState.READY.value, just_once = True)
-	assert formalizer.meta['state'] == FormalizerState.READY.value
+def _errors(logger):
+	"""Return error messages recorded in an Agentic logger."""
+	return [event['error'] for event in logger if event['type'] == 'error']
 
 
-def test_formalizer_hint_nodes_edges_and_is_a(monkeypatch, tmp_path):
-	"""Exercise ready-state extraction with every concepts selection path."""
-	formalizer = _ready_formalizer(monkeypatch, tmp_path)
-	assert formalizer.hint_nodes({'text': 'Ada'}) == {'text': 'Ada', 'schema': {'person': 'Definition of person.', 'place': 'Definition of place.'}}
-	assert formalizer.hint_nodes({'text': 'Ada', 'concepts': ['person', 'missing']}) == {
-		'text': 'Ada', 'schema': {'person': 'Definition of person.', 'missing': ''}
-	}
-	assert formalizer.hint_edges({'text': 'Ada lives here'}) == {
-		'text': 'Ada lives here', 'format': {'Definition of located.': ['person', 'place']}
-	}
-	assert formalizer.hint_edges({'text': 'Ada lives here', 'concepts': []}) == {'text': 'Ada lives here', 'format': {}}
-	assert formalizer.hint_edges({'text': 'Ada lives here', 'concepts': ['located']}) == {
-		'text': 'Ada lives here', 'format': {'Definition of located.': ['person', 'place']}
-	}
-	assert formalizer.is_a({'child': 'person', 'parent': 'thing'}) == 0
-	assert formalizer.run({'name': 'hint_nodes_test', 'arguments': {'text': 'Ada'}})['finish_reason'] == 'stop'
+def test_initialization_metadata_and_independent_capabilities():
+	"""Metadata exposes only configured questions and each capability is a fresh copy."""
+	discovery = Formalizer(schema = None, extra_args = None)
+	assert discovery.id == 'formalizer'
+	assert not hasattr(discovery, 'conf')
 
-
-def test_formalizer_request_state_errors_and_close():
-	"""Cover unavailable request handling, logging, and resource cleanup."""
-	formalizer = Formalizer(schema = 'errors', extra_args = _configuration(), logger = [])
-	assert formalizer.hint_nodes({'text': 'Ada'}) is None
-	assert formalizer.hint_edges({'text': 'Ada'}) is None
-	assert formalizer.is_a({}) is None
-	formalizer._meta_['state'] = FormalizerState.READY.value
-	assert formalizer.hint_nodes({}) is None
-	assert formalizer.hint_edges({}) is None
-	formalizer._ontology = object()
-	formalizer._model = object()
-	formalizer.close(False)
+	formalizer = Formalizer(schema = 'sample', extra_args = {'description': ['First', 'Second'], 'extract_nodes': 'nodes'})
+	assert formalizer.meta['state'] == FormalizerState.INITIAL.value
+	assert formalizer.meta['description'] == 'First\nSecond'
 	assert formalizer._ontology is None
-	assert formalizer._model is None
-	assert len(formalizer.logger) == 5
+	assert formalizer._deciders == {}
+	assert [cap['function']['name'] for cap in formalizer.meta['capabilities']] == ['extract_nodes_sample']
+	assert formalizer.call == {'extract_nodes_sample': 'extract_nodes'}
+	assert formalizer._dry_run({}) == {'status': 0, 'description': 'Valid request.'}
+
+	capabilities = formalizer._capabilities()
+	capabilities[0]['function']['parameters']['required'].append('unexpected')
+	assert formalizer._capabilities()[0]['function']['parameters']['required'] == ['text']
+	assert Formalizer.FUNCTIONS['extract_nodes']['function']['parameters']['required'] == ['text']
+
+	assert Formalizer(schema = 'empty', extra_args = {}).meta['description'] == ''
+	assert Formalizer(schema = 'plain', extra_args = {'description': 'One line'}).meta['description'] == 'One line'
+	assert Formalizer(schema = 'empty', extra_args = {}).meta['capabilities'] == []
 
 
-def test_formalizer_handles_missing_gliner_dependency(monkeypatch):
-	"""Cover the optional GLiNER import fallback when the Formalizer is piloted."""
-	monkeypatch.setitem(sys.modules, 'gliner2', None)
-	formalizer = Formalizer(schema = 'missing_gliner', extra_args = _configuration(), logger = [])
+def test_pilot_advances_one_stage_at_a_time_and_close_releases_tools():
+	"""Piloting reaches each state in order and close discards ontology and Decider references."""
+	ontology = _ontology()
+	decider = StubDecider('nodes', 'EXTRACT_NODES')
+	formalizer = _formalizer({'extract_nodes': 'nodes'}, ontology, [decider])
+	assert decider.dry_run({}) == {'status': 0, 'description': 'Valid request.'}
+
+	for expected in (FormalizerState.ONTOLOGY_LOADED_OK, FormalizerState.DECIDER_LOADED_OK, FormalizerState.READY):
+		formalizer.pilot(FormalizerState.READY.value, just_once = True)
+		assert formalizer.meta['state'] == expected.value
+
+	assert formalizer._ontology is ontology
+	assert formalizer._deciders == {'extract_nodes': decider}
 	formalizer.pilot(FormalizerState.READY.value)
-	assert formalizer.meta['state'] == FormalizerState.ERR_MODEL_INIT.value
+	assert formalizer.meta['state'] == FormalizerState.READY.value
+	formalizer.close(endpoint_locked = False)
+	assert formalizer._ontology is None
+	assert formalizer._deciders == {}
 
 
-TEMPLATE_ONTOLOGIES = Path(__file__).resolve().parents[2] / 'cli' / 'new_endpoint_template' / 'ontology_source'
+def test_pilot_rejects_missing_and_unloaded_ontology():
+	"""A missing setting, a missing tool, and an unloaded ontology each stop piloting."""
+	for conf, tool, expected in (
+		({}, None, '"ontology" is mandatory'),
+		({'ontology': 'ontology'}, None, 'agentic_graph_ontology'),
+		({'ontology': 'ontology'}, _ontology(loaded = False), 'not loaded')
+	):
+		logger = []
+		formalizer = Formalizer(schema = 'sample', extra_args = conf, logger = logger)
+		if tool is not None:
+			formalizer.tools['formalizer_sample/agentic_graph_ontology'] = tool
+		formalizer.pilot(FormalizerState.READY.value)
+		assert formalizer.meta['state'] == FormalizerState.ERR_ONTOLOGY_INIT.value
+		assert any(expected in error for error in _errors(logger))
+		formalizer.pilot(FormalizerState.READY.value)
+		assert 'error state' in _errors(logger)[-1]
 
 
-def _mentions(errors, *ids):
-	"""Return True if exactly one error mentions all the given ids."""
-	return sum(all(i in e for i in ids) for e in errors) == 1
-
-
-SCHOOL_ENTITIES	 = ('person', 'person|student', 'person|teacher', 'organization', 'organization|school', 'project')
-SCHOOL_RELATIONS = (
-	('teaches_at', 'person|teacher', 'organization|school'),
-	('works_on', 'person', 'project'),
-	('works_on|leads', 'person', 'project')
-)
-
-
-def _validate_one(ontology):
-	"""Run validate_ontology() on an ontology."""
-	from mercury.graph.evidence.formalizer import validate_ontology
-
-	return validate_ontology(ontology)
-
-
-def test_validate_ontology_accepts_a_valid_ontology(tmp_path):
-	"""A coherent ontology has no errors, including a child relationship between descendants of the types of its parent."""
-	relations = SCHOOL_RELATIONS + (('works_on|leads_research', 'person|teacher', 'project'),)
-
-	assert _validate_one(_multigraph(tmp_path, SCHOOL_ENTITIES, relations)) == []
-
-
-def test_the_template_ontology_is_configured_and_valid(tmp_path):
-	"""The endpoint created by `mge` has one ontology, used by its Formalizer and exposed, and it is valid."""
-	shutil.copytree(TEMPLATE_ONTOLOGIES.parent, tmp_path / 'endpoint')
-	conf = Endpoint(str(tmp_path / 'endpoint'), auto_pilot = False).conf
-	extra_args = conf['ontologies']['ontology']['extra_args']
-	files = {kind: {'type': 'csv', 'path': str(tmp_path / 'endpoint' / extra_args[kind]['$path'])} for kind in ('nodes', 'edges')}
-	ontology = AgenticGraph(schema = 'ontology', extra_args = files)
-	ontology.pilot(100)
-
-	assert list(conf['ontologies']) == ['ontology']
-	assert conf['formalizers']['GLiNER2']['extra_args']['ontology'] == 'ontology'
-	assert conf['formalizers']['GLiNER2']['tools'] == ['ontology']
-	assert 'ontology' in conf['expose']
-	assert _validate_one(ontology) == []
-
-
-def test_the_template_initial_graph_is_configured_and_valid(tmp_path):
-	"""The EvidenceGraph of the endpoint created by `mge` starts from an initial graph that matches the template ontology."""
-	from mercury.graph.evidence.agentic_graph import graph_from_files
-	from mercury.graph.evidence.formalizer import validate_initial_graph
-
-	shutil.copytree(TEMPLATE_ONTOLOGIES.parent, tmp_path / 'endpoint')
-	conf  = Endpoint(str(tmp_path / 'endpoint'), auto_pilot = False).conf
-	files = lambda extra_args, kind: {'type': 'csv', 'path': str(tmp_path / 'endpoint' / extra_args[kind]['$path'])}
-	ontology_args, e_graph_args = conf['ontologies']['ontology']['extra_args'], conf['evidence_graphs']['e_graph']['extra_args']
-	ontology = AgenticGraph(schema = 'ontology', extra_args = {kind: files(ontology_args, kind) for kind in ('nodes', 'edges')})
-	ontology.pilot(100)
-
-	initial = graph_from_files(files(e_graph_args, 'initial_nodes'), files(e_graph_args, 'initial_edges'))
-
-	assert initial.networkx.number_of_nodes() > 0 and initial.networkx.number_of_edges() > 0
-	assert validate_initial_graph(initial.networkx, ontology) == []
-
-
-def test_validate_ontology_requires_entity_parents(tmp_path):
-	"""An entity whose parent is not defined is an error, also when only an intermediate level is missing."""
-	errors = _validate_one(_multigraph(tmp_path, ('person|teacher', 'place', 'place|room|laboratory')))
-
-	assert len(errors) == 2
-	assert _mentions(errors, 'person|teacher', 'person')
-	assert _mentions(errors, 'place|room|laboratory', 'place|room')
-
-
-def test_an_ontology_with_repeated_relationship_ids_does_not_load(tmp_path):
-	"""Two relationships with the same id and different types are rejected when the ontology is loaded."""
-	nodes = pd.DataFrame({'id': list(SCHOOL_ENTITIES), 'definition': 'A definition.'})
-	edges = pd.DataFrame([('belongs_to', 'person', 'organization'), ('belongs_to', 'organization|school', 'organization')],
-						 columns = ['id', 'src', 'dst'])
-	nodes.to_csv(tmp_path / 'nodes.csv', sep = '\t', index = False)
-	edges.to_csv(tmp_path / 'edges.csv', sep = '\t', index = False)
+def test_pilot_logs_every_invalid_ontology_problem():
+	"""Piloting reports every missing parent and invalid inherited relation end."""
+	nodes = ENTITY_TYPES + (('place|room', 'A room.'),)
+	relations = RELATION_TYPES + (
+		('missing|child', 'person', 'organization', 'Orphan relation.'),
+		('works_at|invalid', 'organization', 'person', 'Wrong ends.')
+	)
 	logger = []
-	ontology = AgenticGraph(schema = 'ontology', logger = logger, extra_args = {
-		'nodes': {'type': 'csv', 'path': str(tmp_path / 'nodes.csv')},
-		'edges': {'type': 'csv', 'path': str(tmp_path / 'edges.csv')}})
-
-	ontology.pilot(ontology.states.READY.value)
-
-	assert ontology.meta['state'] == ontology.states.ERR_GRAPH_INIT.value
-	assert 'Edges have repeated ids: "belongs_to".' in logger[-1]['error']
-
-
-def test_validate_ontology_requires_relationship_parents(tmp_path):
-	"""A relationship whose parent is not defined is an error."""
-	errors = _validate_one(_multigraph(tmp_path, SCHOOL_ENTITIES, (('works_on|leads', 'person', 'project'),)))
-
-	assert len(errors) == 1
-	assert _mentions(errors, 'works_on|leads', 'works_on')
-
-
-def test_validate_ontology_requires_child_relationships_between_descendants(tmp_path):
-	"""The src and dst of a child relationship are those of its parent or descendants of them."""
-	relations = (('works_on', 'person', 'project'), ('works_on|leads', 'organization', 'person|student'))
-
-	errors = _validate_one(_multigraph(tmp_path, SCHOOL_ENTITIES, relations))
-
-	assert len(errors) == 2
-	assert _mentions(errors, 'works_on|leads', 'src', 'organization', 'person')
-	assert _mentions(errors, 'works_on|leads', 'dst', 'person|student', 'project')
-
-
-def test_validate_ontology_does_not_accept_a_prefix_as_a_parent_type(tmp_path):
-	"""person_group is not a descendant of person, even if its id starts with it."""
-	entities = SCHOOL_ENTITIES + ('person_group',)
-	relations = (('works_on', 'person', 'project'), ('works_on|leads', 'person_group', 'project'))
-
-	errors = _validate_one(_multigraph(tmp_path, entities, relations))
-
-	assert len(errors) == 1
-	assert _mentions(errors, 'works_on|leads', 'person_group')
-
-
-def test_validate_ontology_reports_every_error_at_once(tmp_path):
-	"""Problems of different kinds are all reported."""
-	entities = ('person', 'place|room', 'project')
-	relations = (('works_on|leads', 'person', 'project'), ('knows', 'person', 'person'), ('knows|admires', 'project', 'person'))
-
-	errors = _validate_one(_multigraph(tmp_path, entities, relations))
-
-	assert len(errors) == 3
-	assert _mentions(errors, 'place|room')
-	assert _mentions(errors, 'works_on|leads')
-	assert _mentions(errors, 'knows|admires')
-
-
-def test_validate_ontology_requires_a_loaded_ontology():
-	"""An ontology that has not been loaded is the only problem reported."""
-	errors = _validate_one(AgenticGraph(schema = 'ontology', extra_args = {}))
-
-	assert errors == ['Ontology "ontology" is not loaded.']
-
-
-def _instances(nodes, edges = ()):
-	"""Return a NetworkX graph of instance ids and (src, dst, relation, id) edges, like an initial graph. None leaves the relation out."""
-	ntx = nx.MultiDiGraph()
-	ntx.add_nodes_from(nodes)
-	for src, dst, relation, key in edges:
-		ntx.add_edge(src, dst, key = key, **({} if relation is None else {'relation': relation}))
-	return ntx
-
-
-def _validate_instances(directory, nodes, edges = ()):
-	"""Run validate_initial_graph() on the given instances against an ontology of SCHOOL_ENTITIES and SCHOOL_RELATIONS."""
-	from mercury.graph.evidence.formalizer import validate_initial_graph
-
-	return validate_initial_graph(_instances(nodes, edges), _multigraph(directory, SCHOOL_ENTITIES, SCHOOL_RELATIONS))
-
-
-def test_validate_initial_graph_accepts_instances_of_descendants(tmp_path):
-	"""Instances of the declared types or of their descendants are valid (a student can lead a project declared from person)."""
-	nodes = ['person|teacher|Elena', 'person|student|Noah', 'organization|school|Riverside', 'project|Helios']
-	edges = [('person|teacher|Elena', 'organization|school|Riverside', 'teaches_at', 'elena_rhs'),
-			 ('person|student|Noah', 'project|Helios', 'works_on|leads', 'noah_helios')]
-
-	assert _validate_instances(tmp_path, nodes, edges) == []
-
-
-def test_validate_initial_graph_requires_instances_of_existing_types(tmp_path):
-	"""An instance without a type or of a type that is not in the ontology is an error."""
-	errors = _validate_instances(tmp_path, ['Noah', 'vehicle|Car', 'person|Ada'])
-
-	assert len(errors) == 2
-	assert _mentions(errors, 'Noah')
-	assert _mentions(errors, 'vehicle|Car', 'vehicle')
-
-
-def test_validate_initial_graph_requires_edges_of_existing_relationships(tmp_path):
-	"""An edge without a relation or with a relation that is not in the ontology is an error."""
-	nodes = ['person|Ada', 'project|Helios']
-	edges = [('person|Ada', 'project|Helios', None, 'no_relation'), ('person|Ada', 'project|Helios', 'drives', 'unknown')]
-
-	errors = _validate_instances(tmp_path, nodes, edges)
-
-	assert len(errors) == 2
-	assert _mentions(errors, 'no_relation', 'has no relation')
-	assert _mentions(errors, 'unknown', 'drives')
-
-
-def test_validate_initial_graph_requires_edges_between_compatible_types(tmp_path):
-	"""The instances of an edge must be of the types of its relation or of their descendants (person_group is not a person)."""
-	nodes = ['person|student|Noah', 'organization|school|Riverside', 'person_group|Club', 'project|Helios']
-	edges = [('person|student|Noah', 'organization|school|Riverside', 'teaches_at', 'noah_teaches'),
-			 ('person_group|Club', 'project|Helios', 'works_on', 'club_works')]
-	entities = _multigraph(tmp_path, SCHOOL_ENTITIES + ('person_group',), SCHOOL_RELATIONS)
-
-	from mercury.graph.evidence.formalizer import validate_initial_graph
-	errors = validate_initial_graph(_instances(nodes, edges), entities)
-
-	assert len(errors) == 2
-	assert _mentions(errors, 'noah_teaches', 'src', 'person|teacher')
-	assert _mentions(errors, 'club_works', 'src', 'person_group|Club')
-
-
-def test_validate_initial_graph_reports_every_error_at_once(tmp_path):
-	"""Problems with instances and with edges are all reported."""
-	errors = _validate_instances(tmp_path, ['vehicle|Car', 'person|Ada', 'project|Helios'], [('person|Ada', 'project|Helios', 'drives', 'x')])
-
-	assert len(errors) == 2
-
-
-def test_formalizer_pilot_fails_with_an_invalid_ontology(monkeypatch, tmp_path):
-	"""The Formalizer does not become ready with an incoherent ontology and logs every problem."""
-	set_gliner_extractor(monkeypatch, DummyModel)
-	DummyModel.fail_loading = False
-	formalizer = Formalizer(schema = 'invalid', extra_args = _configuration(), logger = [])
-	ontology = _multigraph(tmp_path, ('person|teacher', 'vehicle'), (('drives|fast', 'person|teacher', 'vehicle'),))
-	formalizer.tools['formalizer_invalid/agentic_graph_ontology'] = ontology
+	formalizer = _formalizer({'extract_nodes': 'nodes'}, _ontology(nodes, relations), logger = logger)
 	formalizer.pilot(FormalizerState.READY.value)
+	errors = _errors(logger)
 
 	assert formalizer.meta['state'] == FormalizerState.ERR_ONTOLOGY_INIT.value
+	assert formalizer._ontology is None
+	assert any('place|room' in error and 'place' in error for error in errors)
+	assert any('missing|child' in error and 'missing' in error for error in errors)
+	assert any('works_at|invalid' in error and 'src' in error for error in errors)
+	assert any('works_at|invalid' in error and 'dst' in error for error in errors)
 
-	logged = [event['error'] for event in formalizer.logger]
 
-	assert _mentions(logged, 'person|teacher', 'person')
-	assert _mentions(logged, 'drives|fast', 'drives')
+def test_pilot_requires_a_configured_question():
+	"""An ontology alone cannot make the Formalizer ready."""
+	logger = []
+	formalizer = _formalizer(ontology = _ontology(), logger = logger)
+	formalizer.pilot(FormalizerState.READY.value)
+
+	assert formalizer.meta['state'] == FormalizerState.ERR_DECIDER_INIT.value
+	assert 'answers no question' in _errors(logger)[0]
 
 
-# if __name__ == "__main__":
-# 	pytest.main([__file__])
+@pytest.mark.parametrize('decider, message', [
+	(None, 'not found'),
+	(StubDecider('nodes', 'MATCH_NODE'), 'answers MATCH_NODE, not EXTRACT_NODES'),
+	(StubDecider('nodes', 'EXTRACT_NODES', ready = False), 'is not ready')
+])
+def test_pilot_rejects_unavailable_or_incompatible_decider(decider, message):
+	"""Piloting rejects absent, wrong-question, and unready Deciders."""
+	logger = []
+	tools = [] if decider is None else [decider]
+	formalizer = _formalizer({'extract_nodes': 'nodes'}, _ontology(), tools, logger)
+	formalizer.tools['unrelated'] = object()
+	formalizer.pilot(FormalizerState.READY.value)
+
+	assert formalizer.meta['state'] == FormalizerState.ERR_DECIDER_INIT.value
+	assert formalizer._deciders == {}
+	assert any(message in error for error in _errors(logger))
+
+
+def test_pilot_rejects_partial_decider_registration():
+	"""All configured questions need matching Deciders before any are retained."""
+	logger = []
+	nodes = StubDecider('nodes', 'EXTRACT_NODES')
+	formalizer = _formalizer({'extract_nodes': 'nodes', 'match_node': 'matcher'}, _ontology(), [nodes], logger)
+	formalizer.pilot(FormalizerState.READY.value)
+
+	assert formalizer.meta['state'] == FormalizerState.ERR_DECIDER_INIT.value
+	assert formalizer._deciders == {}
+	assert len(_errors(logger)) == 1
+
+
+def test_direct_calls_translate_nodes_edges_and_match_questions():
+	"""Every direct capability passes its documented data and ontology details to its Decider."""
+	formalizer, deciders = _ready_formalizer()
+	context = [{'source': 'article'}]
+	nodes = [{'mention': 'Ada', 'id': 'person|Ada'}]
+	mention = {'mention': 'Ada', 'type': 'person|teacher', 'texts': ['Ada teaches.']}
+	known = {'id': 'person|teacher|Ada', 'description': 'A teacher.'}
+
+	assert formalizer.extract_nodes({'text': 'Ada teaches.', 'context': context}) == ANSWERS['extract_nodes']
+	assert deciders['extract_nodes'].requests[-1] == {
+		'name': 'extract_nodes_nodes',
+		'arguments': {
+			'text': 'Ada teaches.', 'ontology': {'types': [
+				{'id': 'person', 'definition': 'A person.'},
+				{'id': 'person|teacher', 'definition': 'A teacher.'},
+				{'id': 'organization', 'definition': 'An organization.'},
+				{'id': 'organization|school', 'definition': ''}
+			]}, 'context': context
+		}
+	}
+
+	assert formalizer.extract_edges({'text': 'Ada teaches.', 'nodes': nodes}) == ANSWERS['extract_edges']
+	assert deciders['extract_edges'].requests[-1] == {
+		'name': 'extract_edges_edges',
+		'arguments': {
+			'text': 'Ada teaches.', 'nodes': nodes, 'ontology': {'relations': [
+				{'id': 'works_at', 'src': 'person', 'dst': 'organization', 'definition': 'Employment.'},
+				{'id': 'works_at|teaches_at', 'src': 'person|teacher', 'dst': 'organization|school', 'definition': ''}
+			]}
+		}
+	}
+
+	assert formalizer.match_node({'mention': mention, 'node': known, 'context': context}) == ANSWERS['match_node']
+	assert mention == {'mention': 'Ada', 'type': 'person|teacher', 'texts': ['Ada teaches.']}
+	assert deciders['match_node'].requests[-1] == {
+		'name': 'match_node_matcher',
+		'arguments': {
+			'mention': {'mention': 'Ada', 'type': 'person|teacher', 'texts': ['Ada teaches.'], 'definition': 'A teacher.'},
+			'node': known, 'context': context
+		}
+	}
+
+
+def test_selected_types_and_relations_preserve_requested_order():
+	"""Explicit ids restrict the question to those ontology entries in caller order."""
+	formalizer, deciders = _ready_formalizer()
+	nodes = [{'mention': 'Ada', 'id': 'person|Ada'}]
+
+	formalizer.extract_nodes({'text': 'Ada', 'types': ['organization|school', 'person']})
+	assert deciders['extract_nodes'].requests[-1]['arguments']['ontology']['types'] == [
+		{'id': 'organization|school', 'definition': ''}, {'id': 'person', 'definition': 'A person.'}
+	]
+
+	formalizer.extract_edges({'text': 'Ada', 'nodes': nodes, 'relations': ['works_at|teaches_at'], 'context': []})
+	assert deciders['extract_edges'].requests[-1]['arguments'] == {
+		'text': 'Ada', 'nodes': nodes,
+		'ontology': {'relations': [{'id': 'works_at|teaches_at', 'src': 'person|teacher', 'dst': 'organization|school',
+									'definition': ''}]}, 'context': []
+	}
+
+	formalizer.match_node({'mention': {'mention': 'School', 'type': 'organization|school'},
+						   'node': {'id': 'organization|school|School', 'description': 'A school.'}})
+	assert deciders['match_node'].requests[-1]['arguments']['mention']['definition'] == ''
+
+
+def test_run_dispatches_capability_and_rejects_unknown_name():
+	"""The Agentic request interface dispatches configured functions by name."""
+	logger = []
+	formalizer, deciders = _ready_formalizer(logger = logger)
+	request = {'name': 'extract_nodes_sample', 'arguments': {'text': 'Ada'}}
+	assert formalizer.run(request) == {'finish_reason': 'stop', 'message': ANSWERS['extract_nodes']}
+	assert deciders['extract_nodes'].requests[-1]['arguments']['text'] == 'Ada'
+
+	with pytest.raises(AgenticRunInvalidRequest):
+		formalizer.run({'name': 'missing', 'arguments': {}})
+	assert 'does not have a function named "missing"' in _errors(logger)[-1]
+
+
+def test_answer_requires_ready_formalizer_and_configured_question():
+	"""Calls before readiness or for an unconfigured question return None with an error."""
+	logger = []
+	formalizer = _formalizer({'extract_nodes': 'nodes'}, _ontology(), [StubDecider('nodes', 'EXTRACT_NODES')], logger)
+	assert formalizer.extract_nodes({'text': 'Ada'}) is None
+	assert 'is not ready' in _errors(logger)[-1]
+
+	formalizer.pilot(FormalizerState.READY.value)
+	assert formalizer.match_node({'mention': {'mention': 'Ada', 'type': 'person'}, 'node': {'id': 'person|Ada'}}) is None
+	assert 'does not answer match_node' in _errors(logger)[-1]
+
+
+@pytest.mark.parametrize('question, arguments, message', [
+	('extract_nodes', None, 'arguments must be a dictionary'),
+	('extract_nodes', {}, 'Missing argument "text"'),
+	('extract_nodes', {'text': 4}, 'Argument "text" must be of type string'),
+	('extract_nodes', {'text': 'Ada', 'unexpected': True}, 'Unknown argument "unexpected"'),
+	('extract_nodes', {'text': 'Ada', 'types': ['person', 5]}, 'Argument "types[1]" must be of type string'),
+	('extract_nodes', {'text': 'Ada', 'context': ['wrong']}, 'Argument "context[0]" must be of type object'),
+	('extract_edges', {'text': 'Ada', 'nodes': [{}]}, 'Argument "nodes[0]" is missing "mention"'),
+	('match_node', {'mention': {}, 'node': {}}, 'Argument "mention" is missing "mention"'),
+	('match_node', {'mention': {'mention': 'Ada', 'type': 'person'}, 'node': {}}, 'Argument "node" is missing "id"')
+])
+def test_invalid_arguments_are_logged_without_calling_decider(question, arguments, message):
+	"""Invalid top-level arguments and object or array fields fail before Decider dispatch."""
+	logger = []
+	formalizer, deciders = _ready_formalizer(logger = logger)
+	assert getattr(formalizer, question)(arguments) is None
+	assert any(message in error for error in _errors(logger))
+	assert deciders[question].requests == []
+
+
+def test_each_invalid_argument_is_reported():
+	"""A request with several argument defects logs every problem."""
+	logger = []
+	formalizer, _ = _ready_formalizer(logger = logger)
+	formalizer.extract_edges({'text': 'Ada', 'nodes': [{'mention': 'Ada'}], 'extra': 1})
+	errors = _errors(logger)
+	assert len(errors) == 2
+	assert any('nodes[0]' in error and '"id"' in error for error in errors)
+	assert any('Unknown argument "extra"' in error for error in errors)
+
+
+def test_unknown_ontology_ids_are_reported_without_decider_calls():
+	"""Unknown type, relation, and mention type ids fail during question translation."""
+	logger = []
+	formalizer, deciders = _ready_formalizer(logger = logger)
+	nodes = [{'mention': 'Ada', 'id': 'person|Ada'}]
+
+	assert formalizer.extract_nodes({'text': 'Ada', 'types': ['person', 'missing', 'also_missing']}) is None
+	assert formalizer.extract_edges({'text': 'Ada', 'nodes': nodes, 'relations': ['absent']}) is None
+	assert formalizer.match_node({'mention': {'mention': 'Ada', 'type': 'animal'},
+								  'node': {'id': 'animal|Ada', 'description': 'An animal.'}}) is None
+	errors = _errors(logger)
+	assert any('Type "missing" is not in the ontology' in error for error in errors)
+	assert any('Type "also_missing" is not in the ontology' in error for error in errors)
+	assert any('Relation "absent" is not in the ontology' in error for error in errors)
+	assert any('Type "animal" of the mention is not in the ontology' in error for error in errors)
+	assert all(decider.requests == [] for decider in deciders.values())
+
+
+def test_node_ids_must_be_a_type_of_the_ontology_and_a_name():
+	"""An id of a node without a type of the ontology before its name fails without calling the decider."""
+	logger = []
+	formalizer, deciders = _ready_formalizer(logger = logger)
+	nodes = [{'mention': 'Ada', 'id': 'person'}, {'mention': 'Ada', 'id': 'person_Ada'}, {'mention': 'Ada', 'id': 7},
+			 {'mention': 'Ada', 'id': 'animal|Ada'}, {'mention': 'Ada', 'id': 'person|Ada'}]
+
+	assert formalizer.extract_edges({'text': 'Ada', 'nodes': nodes}) is None
+	errors = _errors(logger)
+	assert any('"nodes[0]" has id "person"' in error for error in errors)
+	assert any('"nodes[1]" has id "person_Ada"' in error for error in errors)
+	assert any('"nodes[2]" has an id that is not a text' in error for error in errors)
+	assert any('"nodes[3]" has id "animal|Ada"' in error for error in errors)
+	assert not any('"nodes[4]"' in error for error in errors)
+	assert all(decider.requests == [] for decider in deciders.values())
+
+
+def test_validate_ontology_accepts_hierarchy_and_requires_loaded_graph():
+	"""Valid parent chains and inherited ends pass, while an unloaded ontology has one error."""
+	formalizer = _formalizer()
+	assert formalizer._validate_ontology(_ontology()) == []
+	assert formalizer._validate_ontology(_ontology(loaded = False)) == ['Ontology "ontology" is not loaded.']
+
+
+def test_validate_ontology_reports_missing_parents_and_wrong_inherited_ends():
+	"""Entity and relation parents, and both ends of a child relation, are checked."""
+	nodes = ENTITY_TYPES + (('place|room', 'A room.'),)
+	relations = RELATION_TYPES + (
+		('missing|child', 'person', 'organization', 'Orphan.'),
+		('works_at|invalid', 'organization', 'person', 'Wrong.')
+	)
+	errors = _formalizer()._validate_ontology(_ontology(nodes, relations))
+	assert len(errors) == 4
+	assert any('Entity "place|room" has no parent "place"' in error for error in errors)
+	assert any('Relationship "missing|child" has no parent "missing"' in error for error in errors)
+	assert any('Relationship "works_at|invalid" has src "organization"' in error for error in errors)
+	assert any('Relationship "works_at|invalid" has dst "person"' in error for error in errors)
+
+
+def test_validate_initial_graph_accepts_described_instances_and_edges():
+	"""Instances of declared types with described nodes and compatible edges are valid."""
+	formalizer, _ = _ready_formalizer()
+	ntx = nx.MultiDiGraph()
+	ntx.add_node('person|teacher|Ada', description = 'A teacher.')
+	ntx.add_node('organization|school|School', description = 'A school.')
+	ntx.add_edge('person|teacher|Ada', 'organization|school|School', key = 'teaches', relation = 'works_at')
+	ntx.add_edge('person|teacher|Ada', 'organization|school|School', key = 'teaches_specific',
+				 relation = 'works_at|teaches_at')
+	assert formalizer.validate_initial_graph(ntx) == []
+
+
+def test_validate_initial_graph_reports_all_instance_edge_and_description_errors():
+	"""Every bad type, relation, end, and missing description is reported together."""
+	formalizer, _ = _ready_formalizer()
+	ntx = nx.MultiDiGraph()
+	ntx.add_node('person|teacher|Ada', description = 'A teacher.')
+	ntx.add_node('organization|school|School', description = None)
+	ntx.add_node('vehicle|Car', description = '  ')
+	ntx.add_node('Orphan', description = float('nan'))
+	ntx.add_edge('person|teacher|Ada', 'organization|school|School', key = 'missing')
+	ntx.add_edge('person|teacher|Ada', 'organization|school|School', key = 'unknown', relation = 'drives')
+	ntx.add_edge('organization|school|School', 'person|teacher|Ada', key = 'reversed', relation = 'works_at')
+	errors = formalizer.validate_initial_graph(ntx)
+
+	assert len(errors) == 9
+	assert any('Instance "Orphan" has no type' in error for error in errors)
+	assert any('Instance "vehicle|Car" is of type "vehicle"' in error for error in errors)
+	assert any('Edge "missing" has no relation' in error for error in errors)
+	assert any('Edge "unknown" has relation "drives"' in error for error in errors)
+	assert any('Edge "reversed": its src' in error for error in errors)
+	assert any('Edge "reversed": its dst' in error for error in errors)
+	assert any('Instance "organization|school|School" has no description' in error for error in errors)
+	assert any('Instance "vehicle|Car" has no description' in error for error in errors)
+	assert any('Instance "Orphan" has no description' in error for error in errors)
+
+
+def test_instance_validation_does_not_require_descriptions():
+	"""The internal instance check validates types and relations independently of descriptions."""
+	formalizer, _ = _ready_formalizer()
+	ntx = nx.MultiDiGraph()
+	ntx.add_edge('person|teacher|Ada', 'organization|school|School', key = 'teaches', relation = 'works_at')
+	assert formalizer._validate_instances(ntx) == []

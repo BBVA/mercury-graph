@@ -1,0 +1,64 @@
+# Evaluation 101
+
+This folder contains evaluation scripts and example data for trying out library components while developing them. It is not part of the
+library package and is not part of the test suite.
+
+There is no script that runs every evaluation. The folder has two separate evaluations:
+
+- **Formalizer** (`formalizer/`): evaluates finding mentions/types and extracting edges from text.
+- **match_node** (`match_node/`): evaluates linking a mention to a known instance.
+
+Both use `formalizer/cases.json` and `formalizer/hard_cases.json`. They are not unit tests: their scores describe model behavior and do
+not pass or fail the test suite.
+
+Run all commands below from the **repository root**.
+
+## Suggested workflow
+
+To check the cases and run both evaluations:
+
+```bash
+python evaluation/formalizer/check_cases.py
+python evaluation/formalizer/run_eval.py
+python -m evaluation.match_node.run cases
+```
+
+The first command validates the expected cases against the ontology and known graph. It does not create output required by the other
+commands. The two evaluation runners are independent; run either one by itself if that is the evaluation you need.
+
+To also evaluate the harder cases with `match_node`, run:
+
+```bash
+python -m evaluation.match_node.run hard_cases
+```
+
+The `match_node` runner uses the `names` baseline by default. To run its model-based Laya Decider instead (requires `pip install laya`):
+
+```bash
+python -m evaluation.match_node.run cases --decider laya
+```
+
+The Formalizer runner uses the GLiNER2 model. The project dependencies must be installed, and the model may be downloaded when first
+used.
+
+## Scripts and dependencies
+
+| Script | What it does | Input / output dependency |
+|---|---|---|
+| `formalizer/check_cases.py` | Checks mentions, ids, statuses, and edges in a case file against the template ontology and known graph. | Reads `formalizer/cases.json` by default; no output file. Run after editing cases. |
+| `formalizer/run_eval.py` | Runs the Formalizer's node and edge extraction and reports precision, recall, and F1. | Reads the same case data directly; does not need `check_cases.py` output. |
+| `match_node/run.py` | Runs the `match_node` Decider against the candidates in a dataset and scores the answers. | Reads `cases` by default or `hard_cases`; saves a `.jsonl` run, a `.metrics.json` file, and updates `match_node/runs/results.jsonl`. |
+| `match_node/score.py` | Re-scores saved `match_node` runs, optionally with another threshold or breakdown; can list errors or run history. | Requires a `.jsonl` run from `match_node/run.py`, except `--history`, which reads `match_node/runs/results.jsonl`. |
+
+`match_node` datasets are generated from the formalizer case files when loaded; `run_eval.py` does not need to be run first. The only
+script that consumes another script's output is `match_node/score.py`, which consumes a saved run from `match_node/run.py`.
+
+For example, after running `match_node/run.py`, re-score its output with:
+
+```bash
+python -m evaluation.match_node.score evaluation/match_node/runs/<run>.jsonl --threshold 0.45 --errors
+python -m evaluation.match_node.score --history
+```
+
+The default dataset for the Formalizer scripts is `cases.json`; the default dataset for `match_node.run` is `cases`. Use
+`hard_cases.json` with the Formalizer scripts and `hard_cases` with `match_node.run` to select the harder dataset.
