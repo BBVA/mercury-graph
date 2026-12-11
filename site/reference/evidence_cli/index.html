@@ -320,6 +320,8 @@
       
         
       
+        
+      
     
     
     
@@ -543,6 +545,34 @@
     
   
     mercury.graph.evidence_how
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../evidence_deciders/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mercury.graph.evidence_deciders
   
 
     
@@ -2208,7 +2238,7 @@ options:
         <span class="nb">print</span><span class="p">(</span><span class="s1">&#39;Error: The newly created Endpoint &quot;</span><span class="si">%s</span><span class="s1">&quot; failed to load.&#39;</span> <span class="o">%</span> <span class="bp">self</span><span class="o">.</span><span class="n">name</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
-    <span class="nb">print</span> <span class="p">(</span><span class="s1">&#39;Created a new Endpoint object &quot;</span><span class="si">%s</span><span class="s1">&quot; in folder &quot;</span><span class="si">%s</span><span class="s1">&quot;.&#39;</span> <span class="o">%</span> <span class="p">(</span><span class="n">ep</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">ep</span><span class="o">.</span><span class="n">home</span><span class="p">))</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s1">&#39;Created a new Endpoint object &quot;</span><span class="si">%s</span><span class="s1">&quot; in folder &quot;</span><span class="si">%s</span><span class="s1">&quot;.&#39;</span> <span class="o">%</span> <span class="p">(</span><span class="n">ep</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">ep</span><span class="o">.</span><span class="n">home</span><span class="p">))</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -2273,7 +2303,7 @@ options:
         <span class="nb">print</span><span class="p">(</span><span class="s1">&#39;Error: Could not lock the Endpoint &quot;</span><span class="si">%s</span><span class="s1">&quot;. It is locked by another process.&#39;</span> <span class="o">%</span> <span class="n">ep</span><span class="o">.</span><span class="n">id</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
-    <span class="nb">print</span> <span class="p">(</span><span class="s1">&#39;Piloting the Endpoint &quot;</span><span class="si">%s</span><span class="s1">&quot; to the state &quot;</span><span class="si">%s</span><span class="s1">&quot; with just_once=</span><span class="si">%s</span><span class="s1"> ...&#39;</span> <span class="o">%</span> <span class="p">(</span><span class="n">ep</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">intent</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">just_once</span><span class="p">))</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s1">&#39;Piloting the Endpoint &quot;</span><span class="si">%s</span><span class="s1">&quot; to the state &quot;</span><span class="si">%s</span><span class="s1">&quot; with just_once=</span><span class="si">%s</span><span class="s1"> ...&#39;</span> <span class="o">%</span> <span class="p">(</span><span class="n">ep</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">intent</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">just_once</span><span class="p">))</span>
 
     <span class="k">try</span><span class="p">:</span>
         <span class="n">ep</span><span class="o">.</span><span class="n">pilot</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">intent</span><span class="p">,</span> <span class="n">just_once</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">just_once</span><span class="p">)</span>
@@ -2287,7 +2317,7 @@ options:
     <span class="k">if</span> <span class="n">name</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">name</span> <span class="o">=</span> <span class="s1">&#39;</span><span class="se">\033</span><span class="s1">[2m(no name)</span><span class="se">\033</span><span class="s1">[0m&#39;</span>
 
-    <span class="nb">print</span> <span class="p">(</span><span class="s1">&#39;</span><span class="se">\n</span><span class="s1">Final state is </span><span class="si">%d</span><span class="s1"> &quot;</span><span class="si">%s</span><span class="s1">&quot;</span><span class="se">\n\n</span><span class="s1">Done.&#39;</span> <span class="o">%</span> <span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">name</span><span class="p">))</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s1">&#39;</span><span class="se">\n</span><span class="s1">Final state is </span><span class="si">%d</span><span class="s1"> &quot;</span><span class="si">%s</span><span class="s1">&quot;</span><span class="se">\n\n</span><span class="s1">Done.&#39;</span> <span class="o">%</span> <span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">name</span><span class="p">))</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -2365,7 +2395,7 @@ options:
         <span class="nb">print</span><span class="p">(</span><span class="s1">&#39;Error: The Endpoint &quot;</span><span class="si">%s</span><span class="s1">&quot; is in state </span><span class="si">%d</span><span class="s1"> &quot;</span><span class="si">%s</span><span class="s1">&quot; but the intent is &quot;</span><span class="si">%s</span><span class="s1">&quot;.&#39;</span> <span class="o">%</span> <span class="p">(</span><span class="n">ep</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="n">state</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">intent</span><span class="p">))</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
-    <span class="nb">print</span> <span class="p">(</span><span class="s1">&#39;Serving the Endpoint &quot;</span><span class="si">%s</span><span class="s1">&quot; see &quot;http://127.0.0.1:</span><span class="si">%s</span><span class="s1">/meta&quot; ...&#39;</span> <span class="o">%</span> <span class="p">(</span><span class="n">ep</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">port</span><span class="p">))</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s1">&#39;Serving the Endpoint &quot;</span><span class="si">%s</span><span class="s1">&quot; see &quot;http://127.0.0.1:</span><span class="si">%s</span><span class="s1">/meta&quot; ...&#39;</span> <span class="o">%</span> <span class="p">(</span><span class="n">ep</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">port</span><span class="p">))</span>
 
     <span class="k">try</span><span class="p">:</span>
         <span class="n">MgeHttpServe</span><span class="p">(</span><span class="n">ep</span><span class="p">)</span><span class="o">.</span><span class="n">serve</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">port</span><span class="p">)</span>
@@ -2462,7 +2492,7 @@ options:
 
     <span class="n">ep</span><span class="o">.</span><span class="n">lock</span><span class="p">(</span><span class="n">mg</span><span class="o">.</span><span class="n">evidence</span><span class="o">.</span><span class="n">endpoint</span><span class="o">.</span><span class="n">LockState</span><span class="o">.</span><span class="n">FORCE_FREE</span><span class="p">)</span>
 
-    <span class="nb">print</span> <span class="p">(</span><span class="s1">&#39;Endpoint &quot;</span><span class="si">%s</span><span class="s1">&quot; forcefully unlocked.&#39;</span> <span class="o">%</span> <span class="n">ep</span><span class="o">.</span><span class="n">id</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s1">&#39;Endpoint &quot;</span><span class="si">%s</span><span class="s1">&quot; forcefully unlocked.&#39;</span> <span class="o">%</span> <span class="n">ep</span><span class="o">.</span><span class="n">id</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
