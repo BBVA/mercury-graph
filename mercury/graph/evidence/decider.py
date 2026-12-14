@@ -17,8 +17,7 @@ class DeciderState(Enum):
 
 ONTOLOGY_PARAMETER = {
 	'type': 'object',
-	'description': 'The ontology, or the part of it to use: "types", a list of {"id", "definition"} (e.g., "person|teacher"), and '
-				   '"relations", a list of {"id", "src", "dst", "definition"}.'
+	'description': 'The ontology, or the part of it to use: "types", a list of {"id", "definition"} (e.g., "person|teacher").'
 }
 
 CONTEXT_PARAMETER = {
@@ -96,41 +95,6 @@ class Question(Enum):
 		}
 	}
 
-	EXTRACT_EDGES = {
-		'type': 'function',
-		'function': {
-			'name': 'extract_edges_%s',
-			'description': 'Identify the edges of the relations of an ontology between the nodes of a text.',
-			'parameters': {
-				'type': 'object',
-				'properties': {
-					'text': {
-						'type': 'string',
-						'description': 'Text from which to identify edges.'
-					},
-					'nodes': {
-						'type': 'array',
-						'items': {
-							'type': 'object',
-							'required': ['mention', 'id']
-						},
-						'description': 'The nodes of the text, with "mention" and "id".'
-					},
-					'ontology': ONTOLOGY_PARAMETER,
-					'context': CONTEXT_PARAMETER
-				},
-				'required': ['text', 'nodes', 'ontology']
-			},
-			'returns': {
-				'type': 'array',
-				'items': {
-					'type': 'object',
-					'description': 'One edge with "src", "relation", "dst" (ids) and "confidence".'
-				}
-			}
-		}
-	}
-
 	VERIFY_EDGE = {
 		'type': 'function',
 		'function': {
@@ -175,8 +139,8 @@ class Question(Enum):
 		""" Returns the capability for a valid question key completed with the given name.
 
 		Args:
-			question (str): The key of the question to get the capability for. E.g. 'EXTRACT_EDGES'
-			name (str): The name to complete the capability with. E.g. 'my_decider' makes the previous example 'extract_edges_my_decider'.
+			question (str): The key of the question to get the capability for. E.g. 'EXTRACT_NODES'
+			name (str): The name to complete the capability with. E.g. 'my_decider' makes the previous example 'extract_nodes_my_decider'.
 
 		Returns:
 			(dict): The capability dictionary for the given question and name. Or None if the question key is invalid.

@@ -8,14 +8,13 @@ import requests
 
 from mercury.graph.evidence import DeciderState
 from mercury.graph.evidence.agentic import AgenticRunInvalidRequest, AgenticRunInvalidState
-from mercury.graph.evidence.deciders import XNodesGl2Decider, XEdgesGl2Decider, MatchNodeJevDecider, MatchNodeLayaDecider, \
+from mercury.graph.evidence.deciders import XNodesGl2Decider, MatchNodeJevDecider, MatchNodeLayaDecider, \
 	MatchNodeSystemOnePrompter, VerifyEdgeJevDecider, VerifyEdgeLayaDecider, VerifyEdgeSystemOnePrompter
 from mercury.graph.evidence.deciders.gl2_decider import Gl2Decider
 
 
 @pytest.mark.parametrize('decider_class, question, capability', [
 	(XNodesGl2Decider, 'EXTRACT_NODES', 'extract_nodes_Test'),
-	(XEdgesGl2Decider, 'EXTRACT_EDGES', 'extract_edges_Test'),
 	(MatchNodeJevDecider, 'MATCH_NODE', 'match_node_Test'),
 	(MatchNodeLayaDecider, 'MATCH_NODE', 'match_node_Test'),
 	(VerifyEdgeLayaDecider, 'VERIFY_EDGE', 'verify_edge_Test'),
@@ -164,93 +163,6 @@ def test_gl2_node_extraction_without_types_or_entities(gliner2_extractor):
 
 	assert decider.run(_node_request({'text': 'Nothing here.', 'ontology': {}})) == {'finish_reason': 'stop', 'message': []}
 	model.create_schema.return_value.entities.assert_called_once_with({})
-
-
-@pytest.fixture
-def edge_decider(monkeypatch):
-	""" Return a ready edge decider and its fake GLiNER2 model. """
-	model = Mock()
-	extractor = Mock()
-	extractor.from_pretrained.return_value = model
-	decider = XEdgesGl2Decider('Edges', {'model': 'test-model'})
-	monkeypatch.setattr(decider, '_import_extractor', lambda: extractor)
-	decider.pilot(DeciderState.READY.value)
-	return decider, model
-
-
-def _span(mention, confidence):
-	""" Return a mention in the format produced by GLiNER2. """
-	return {'text': mention, 'confidence': confidence}
-
-
-def test_extract_edges_resolves_valid_pairs_and_keeps_specific_relations(edge_decider):
-	""" Resolve pairs to node IDs, discard invalid pairs, and keep the strongest specific edge. """
-	decider, model = edge_decider
-	arguments = {
-		'text': 'Elena leads Atlas and works on Beacon. Brookdale is near Riverside.',
-		'nodes': [
-			{'mention': 'Elena', 'id': 'person|teacher|Elena'},
-			{'mention': 'Atlas', 'id': 'project|Atlas'},
-			{'mention': 'Beacon', 'id': 'project|Beacon'},
-			{'mention': 'Brookdale', 'id': 'place|town|Brookdale'},
-			{'mention': 'Riverside', 'id': 'place|town|Riverside'},
-			{'mention': 'Unnamed', 'id': None}
-		],
-		'ontology': {'relations': [
-			{'id': 'works_on', 'src': 'person', 'dst': 'project', 'definition': 'Works on a project'},
-			{'id': 'works_on|leads', 'src': 'person', 'dst': 'project', 'definition': 'Leads a project'},
-			{'id': 'near', 'src': 'place', 'dst': 'place', 'definition': 'Is near a place'},
-			{'id': 'twinned_with', 'src': 'place', 'dst': 'place', 'definition': 'Is twinned with a place'}
-		]}
-	}
-	model.extract_json.return_value = {
-		'Works on a project': [
-			{'person': [_span('Elena', 0.9)], 'project': [_span('Atlas', 0.95), _span('Beacon', 0.7)]},
-			{'person': [_span('Brookdale', 0.9), _span('Unnamed', 0.9)], 'project': [_span('Atlas', 0.9)]},
-			{'person': [_span('Elena', 0.9)], 'project': [_span('Unknown', 0.9), _span('Riverside', 0.9)]}
-		],
-		'Leads a project': [
-			{'person': [_span('Elena', 0.9)], 'project': [_span('Atlas', 0.6)]},
-			{'person': [_span('Elena', 0.8)], 'project': [_span('Atlas', 0.85)]},
-			{'person': [_span('Elena', 0.9)], 'project': [_span('Atlas', 0.75)]}
-		],
-		'Is near a place': [{'place': [_span('Brookdale', 0.85)]}],
-		'Is twinned with a place': [{'place': []}]
-	}
-	model.extract_relations.return_value = {'relation_extraction': {'near': [
-		{'head': _span('Brookdale', 0.86), 'tail': _span('Riverside', 0.9)},
-		{'head': _span('Unknown', 0.8), 'tail': _span('Riverside', 0.9)}
-	]}}
-
-	response = decider.run({'name': 'extract_edges_Edges', 'arguments': arguments})
-
-	model.extract_json.assert_called_once_with(arguments['text'], {
-		'Works on a project': ['person', 'project'],
-		'Leads a project': ['person', 'project'],
-		'Is near a place': ['place', 'place'],
-		'Is twinned with a place': ['place', 'place']
-	}, include_confidence = True)
-	model.extract_relations.assert_called_once_with(arguments['text'], {'near': 'Is near a place'}, include_confidence = True)
-	assert response['finish_reason'] == 'stop'
-	edges = sorted(response['message'], key = lambda edge: edge['relation'])
-	assert edges == [
-		{'src': 'place|town|Brookdale', 'relation': 'near', 'dst': 'place|town|Riverside', 'confidence': 0.86},
-		{'src': 'person|teacher|Elena', 'relation': 'works_on', 'dst': 'project|Beacon', 'confidence': 0.7},
-		{'src': 'person|teacher|Elena', 'relation': 'works_on|leads', 'dst': 'project|Atlas', 'confidence': 0.8}
-	]
-
-
-def test_extract_edges_with_no_relations(edge_decider):
-	""" An ontology without relations returns no edges or directed pairs. """
-	decider, model = edge_decider
-	model.extract_json.return_value = {}
-	arguments = {'text': 'Elena arrived.', 'nodes': [], 'ontology': {}}
-
-	response = decider.run({'name': 'extract_edges_Edges', 'arguments': arguments})
-
-	assert response == {'finish_reason': 'stop', 'message': []}
-	model.extract_json.assert_called_once_with(arguments['text'], {}, include_confidence = True)
-	model.extract_relations.assert_not_called()
 
 
 def _match_node_arguments():

@@ -621,11 +621,6 @@ class Endpoint(Agentic):
 
 				return XNodesGl2Decider
 
-			if class_name == 'XEdgesGl2Decider':
-				from .deciders import XEdgesGl2Decider
-
-				return XEdgesGl2Decider
-
 			if class_name == 'MatchNodeJevDecider':
 				from .deciders import MatchNodeJevDecider
 

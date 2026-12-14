@@ -38,7 +38,7 @@
 			// verify_edge: whether a text states an edge of a relation of the ontology. It also exposes extract_edges (every edge between
 			// the nodes of a text), which asks verify_edge for every pair of nodes and possible relation: without it, no edges are
 			// extracted. To expose both, uncomment VerifyEdgeLaya in deciders.jsonc, set it here ("verify_edge": "VerifyEdgeLaya") and
-			// add it to "tools" below.
+			// add it to "tools" below. VerifyEdgeJEV (with a JEV api key) works the same way.
 			"verify_edge": null
 		},
 

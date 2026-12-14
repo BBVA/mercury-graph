@@ -64,21 +64,26 @@
 	// 	},
 	// 	"tools": []
 	// },
-	"EdgesGLiNER2": {
-		"name": "EdgesGLiNER2",
-
-		"class_name": "XEdgesGl2Decider",
-		"path": null,
-
-		"extra_args": {
-			"description": "This Decider extracts relationships from text using the GLiNER2 model.",
-			"model": "fastino/gliner2.5-base-v1",
-			"map_location": null,
-			"quantize": null,
-			"compile": null
-		},
-		"tools": []
-	},
+	// VerifyEdgeLaya answers verify_edge (whether a text states an edge) with a local Laya model, and with it the Formalizer answers
+	// extract_edges. Laya is not installed with mercury-graph and requires Python 3.10 or later: to use it, run `pip install laya`,
+	// uncomment this Decider and set it as "verify_edge" of the Formalizer (in formalizers.jsonc).
+	// "VerifyEdgeLaya": {
+	// 	"name": "VerifyEdgeLaya",
+	// 	"class_name": "VerifyEdgeLayaDecider",
+	// 	"path": null,
+	//
+	// 	"extra_args": {
+	// 		"description": "This Decider decides whether a text states an edge using a local Laya model.",
+	//
+	// 		// "typed-decisions" (a subfolder of the model) is another checkpoint of Laya.
+	// 		"model": "convaiinnovations/laya",
+	// 		"subfolder": null,
+	//
+	// 		// The score (the probability of yes) from which the text states the edge.
+	// 		"threshold": 0.5
+	// 	},
+	// 	"tools": []
+	// },
 	// Unlike Laya, this is not commented out because it doesn't require any external library. But it will only work if you have a
 	// valid api key and you set the environment variable JEV_API_KEY to 'apikey_xxx' that is accepted by the JEV API and have
 	// https access to the url.
@@ -97,6 +102,27 @@
 			"api_key_storage": "env:JEV_API_KEY",
 
 			// The score (the probability of yes) from which the mention is the known instance.
+			"threshold": 0.5
+		},
+		"tools": []
+	},
+	// Like MatchNodeJEV, it needs a valid api key in the environment variable JEV_API_KEY and https access to the url. Set it as
+	// "verify_edge" of the Formalizer (in formalizers.jsonc) to answer verify_edge and, with it, extract_edges.
+	"VerifyEdgeJEV": {
+		"name": "VerifyEdgeJEV",
+		"class_name": "VerifyEdgeJevDecider",
+		"path": null,
+
+		"extra_args": {
+			"description": "This Decider decides whether a text states an edge using a remote JEV call.",
+
+			// The url of the JEV API.
+			"url": "https://api.typesafe.ai/v1/systemone",
+
+			// How to get the api key. Only method supported for now is from an environment variable named JEV_API_KEY.
+			"api_key_storage": "env:JEV_API_KEY",
+
+			// The score (the probability of yes) from which the text states the edge.
 			"threshold": 0.5
 		},
 		"tools": []
