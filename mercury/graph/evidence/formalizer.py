@@ -50,8 +50,8 @@ class Formalizer(Agentic):
 
 	- "description" (optional): exposed in the metadata of the Formalizer. It can be a string or a list of strings.
 	- "ontology" (mandatory): the name of the [`AgenticGraph`][mercury.graph.evidence.AgenticGraph] it uses as its ontology.
-	- "extract_nodes", "extract_edges", "match_node" and "verify_edge": the name of the Decider that answers each question. A question
-	that is missing or null is not offered.
+	- "extract_nodes", "match_node" and "verify_edge": the name of the Decider that answers each question. A question that is missing
+	or null is not offered. `extract_edges` has no key: it is offered with `verify_edge`, whose Decider answers its questions.
 
 	The ontology and the Deciders must also be in its "tools", so that the Endpoint provides them with `add_tool()`.
 
@@ -67,18 +67,28 @@ class Formalizer(Agentic):
 
 	## Capabilities exposed by the Formalizer
 
-	One for each question configured, named after the Formalizer (e.g., `extract_nodes_Formalizer`):
+	One for each question configured, and `extract_edges` with `verify_edge`, named after the Formalizer (e.g.,
+	`extract_nodes_Formalizer`):
 
-	| Question | The caller gives | The Decider receives |
+	| Capability | The caller gives | The Decider receives |
 	|---|---|---|
 	| `extract_nodes` | `text`, optionally `types` (ids) and `context` | `text`, `ontology` (its types) and `context` |
-	| `extract_edges` | `text`, `nodes`, optionally `relations` (ids) and `context` | `text`, `nodes`, `ontology` and `context` |
 	| `match_node` | `mention` (no `definition`), `node` and optionally `context` | `mention` with `definition`, `node` and `context` |
 	| `verify_edge` | `text`, `src`, `relation` (an id), `dst` and optionally `context` | `text`, `src`, `relation` with `definition`, `dst` and `context` |
+	| `extract_edges` | `text`, `nodes`, optionally `relations` (ids) and `context` | one `verify_edge` for each pair of nodes and possible relation |
 
-	The `ontology` of the Decider holds the types or the relations asked for, with their definitions, the `mention` of `match_node`
-	gets the `definition` of its type, and the `relation` of `verify_edge` gets its `definition`. `types` and `relations` restrict the question to some ids of the ontology; by default, all of
-	them are used. The answers are those of the Decider. The arguments are validated, including the required fields of the objects
+	The `ontology` of the Decider of `extract_nodes` holds the types asked for, with their definitions, the `mention` of `match_node`
+	gets the `definition` of its type, and the `relation` of `verify_edge` gets its `definition`. `types` and `relations` restrict the
+	question to some ids of the ontology; by default, all of them are used. The answers are those of the Decider, except for
+	`extract_edges`, which the Formalizer builds from the answers to `verify_edge`:
+
+	1. The nodes are grouped by id, with all their mentions in order (e.g., "Ada" and "She" are one node).
+	2. Every ordered pair of different ids is considered, in the order of the nodes.
+	3. The possible relations of a pair are those whose `src` and `dst` are the types of its nodes or ancestors of them, from the most
+	specific to the most general (by the number of levels of their id). Pairs without any are skipped.
+	4. Each possible relation is asked to the Decider of `verify_edge`, except the ancestors of a relation already stated for the pair
+	(if `works_at|teaches_at` is stated, `works_at` is not asked).
+	5. Every stated relation is an edge, with the score as its confidence. The arguments are validated, including the required fields of the objects
 	they contain and the ids of the nodes of `extract_edges` and `verify_edge` (a type of the ontology, "|" and a name). The `mentions` of
 	the ends of `verify_edge` must be a list of at least one text, and their types must be those of its relation or descendants of them.
 	If anything is wrong, every problem is logged and the answer is None.
@@ -103,7 +113,7 @@ class Formalizer(Agentic):
 		logger (list): an optional logger to use for logging events. It must provide an `append()` method to add new events.
 	"""
 
-	QUESTION_KEYS = ['extract_nodes', 'match_node', 'extract_edges', 'verify_edge']	# The keys of the configuration, in the order of Question.
+	QUESTION_KEYS = ['extract_nodes', 'match_node', 'verify_edge']	# The keys of the configuration, in the order of Question.
 
 	ARGUMENT_TYPES = {'string': str, 'array': list, 'object': dict, 'number': (int, float)}	# The Python type of every JSON type.
 
@@ -379,7 +389,9 @@ class Formalizer(Agentic):
 
 
 	def extract_edges(self, arguments):
-		""" Answers `extract_edges`: every edge of a relation of the ontology between the nodes of a text.
+		""" Answers `extract_edges`: every edge of a relation of the ontology between the nodes of a text, asking the Decider of
+		`verify_edge` for every pair of nodes and possible relation, from the most specific relation to the most general and skipping the
+		ancestors of a stated one.
 
 		Args:
 			arguments (dict): 'text' (str), 'nodes' (list of {'mention', 'id'}) and optionally 'relations' (list of ids) and 'context'
@@ -457,7 +469,8 @@ class Formalizer(Agentic):
 
 			return None
 
-		decider = self._deciders.get(key, None)
+		decider_key = self._decider_key(key)
+		decider		= self._deciders.get(decider_key, None)
 
 		if decider is None:
 			self.log_error('Formalizer %s does not answer %s.' % (self.id, key))
@@ -472,11 +485,93 @@ class Formalizer(Agentic):
 		if len(problems) > 0:
 			return None
 
+		if key == 'extract_edges':
+			return self._extract_edges(decider, question)
+
+		answer = self._ask(decider, question)
+
+		return answer
+
+
+	def _decider_key(self, key):
+		""" Returns the key of the Decider that answers a capability: that of `verify_edge` for `extract_edges`, its own for the rest. """
+
+		if key == 'extract_edges':
+			return 'verify_edge'
+
+		return key
+
+
+	def _ask(self, decider, question):
+		""" Returns the answer of a Decider to the arguments of its Question. """
+
 		capability = decider.meta['capabilities'][0]['function']['name']
 		request	   = {'name': capability, 'arguments': question}
 		response   = decider.run(request)
 
 		return response['message']
+
+
+	def _extract_edges(self, decider, question):
+		""" Returns the edges of the pairs of a question of `extract_edges`, in the order of the pairs and of their relations. """
+
+		edges = []
+		for pair in question['pairs']:
+			edges += self._pair_edges(decider, question, pair)
+
+		return edges
+
+
+	def _pair_edges(self, decider, question, pair):
+		""" Returns the edges of a pair: the possible relations the Decider of `verify_edge` states, without asking the ancestors of a
+		relation already stated. """
+
+		edges  = []
+		stated = []
+		for relation in pair['relations']:
+			implied = self._is_ancestor_of_any(relation['id'], stated)
+			if implied:
+				continue
+
+			verify = self._verify_question(question, pair, relation)
+			answer = self._ask(decider, verify)
+			if not answer['stated']:
+				continue
+
+			stated.append(relation['id'])
+			edge = {'src': pair['src']['id'], 'relation': relation['id'], 'dst': pair['dst']['id'], 'confidence': answer['score']}
+			edges.append(edge)
+
+		return edges
+
+
+	def _is_ancestor_of_any(self, index, others):
+		""" Returns True if the relation index is an ancestor of any of the others. """
+
+		for other in others:
+			if AgenticGraph.descends_from(other, index):
+				return True
+
+		return False
+
+
+	def _verify_question(self, question, pair, relation):
+		""" Returns the arguments of `verify_edge` for the Decider that ask whether the text of a question of `extract_edges` states a
+		relation between the nodes of a pair. """
+
+		asked  = self._asked_relation(relation)
+		verify = {'text': question['text'], 'src': pair['src'], 'relation': asked, 'dst': pair['dst']}
+		self._copy_context(question, verify)
+
+		return verify
+
+
+	def _asked_relation(self, relation):
+		""" Returns a relation of the ontology as `verify_edge` asks it: its id and its definition. """
+
+		asked = {'id': relation['id'], 'definition': relation['definition']}
+
+		return asked
 
 
 	def _question(self, key, arguments):
@@ -522,17 +617,99 @@ class Formalizer(Agentic):
 
 
 	def _translate_extract_edges(self, arguments):
-		""" Returns the arguments of `extract_edges` for the Decider, with the relations of the ontology asked for, and the problems
-		found. """
+		""" Returns the question of `extract_edges`, its text, its context and the pairs of nodes with their possible relations, and the
+		problems found: relations that are not in the ontology and ids of nodes that are not a type of the ontology, "|" and a name. """
 
 		ids					= arguments.get('relations', None)
 		relations, problems = self._ontology_relations(ids)
 		problems		   += self._node_id_problems(arguments['nodes'])
 
-		question = {'text': arguments['text'], 'nodes': arguments['nodes'], 'ontology': {'relations': relations}}
+		if len(problems) > 0:
+			return None, problems
+
+		grouped = self._group_by_id(arguments['nodes'])
+		ordered = self._most_specific_first(relations)
+		pairs	= self._pairs(grouped, ordered)
+
+		question = {'text': arguments['text'], 'pairs': pairs}
 		self._copy_context(arguments, question)
 
-		return question, problems
+		return question, []
+
+
+	def _group_by_id(self, nodes):
+		""" Returns {id: mentions} of the nodes, in the order of the nodes and without repeating a mention of an id. """
+
+		grouped = {}
+		for node in nodes:
+			mentions = grouped.setdefault(node['id'], [])
+			if node['mention'] not in mentions:
+				mentions.append(node['mention'])
+
+		return grouped
+
+
+	def _most_specific_first(self, relations):
+		""" Returns the relations sorted from the most levels in their id to the fewest, keeping the order of those with the same. """
+
+		ordered = sorted(relations, key = self._relation_levels, reverse = True)
+
+		return ordered
+
+
+	def _relation_levels(self, relation):
+		""" Returns the number of levels of the id of a relation (e.g., 2 for "works_at|teaches_at"). """
+
+		levels = relation['id'].count('|') + 1
+
+		return levels
+
+
+	def _pairs(self, grouped, relations):
+		""" Returns every ordered pair of different ids with at least one possible relation, as {'src', 'dst', 'relations'}, where src
+		and dst are {'id', 'mentions'}. """
+
+		pairs = []
+		for src_id in grouped:
+			pairs += self._pairs_from(src_id, grouped, relations)
+
+		return pairs
+
+
+	def _pairs_from(self, src_id, grouped, relations):
+		""" Returns the pairs from one id to every other id with at least one possible relation. """
+
+		pairs = []
+		for dst_id in grouped:
+			if dst_id == src_id:
+				continue
+
+			possible = self._possible_relations(src_id, dst_id, relations)
+			if len(possible) == 0:
+				continue
+
+			src	 = {'id': src_id, 'mentions': grouped[src_id]}
+			dst	 = {'id': dst_id, 'mentions': grouped[dst_id]}
+			pair = {'src': src, 'dst': dst, 'relations': possible}
+			pairs.append(pair)
+
+		return pairs
+
+
+	def _possible_relations(self, src_id, dst_id, relations):
+		""" Returns the relations whose src and dst are the types of the nodes src_id and dst_id or ancestors of them, in their order. """
+
+		src_concept = AgenticGraph.parent_of(src_id)
+		dst_concept = AgenticGraph.parent_of(dst_id)
+
+		possible = []
+		for relation in relations:
+			src_fits = AgenticGraph.descends_from(src_concept, relation['src'])
+			dst_fits = AgenticGraph.descends_from(dst_concept, relation['dst'])
+			if src_fits and dst_fits:
+				possible.append(relation)
+
+		return possible
 
 
 	def _translate_match_node(self, arguments):
@@ -577,7 +754,7 @@ class Formalizer(Agentic):
 		if len(problems) > 0:
 			return None, problems
 
-		asked	 = {'id': relation['id'], 'definition': relation['definition']}
+		asked	 = self._asked_relation(relation)
 		question = {'text': arguments['text'], 'src': arguments['src'], 'relation': asked, 'dst': arguments['dst']}
 		self._copy_context(arguments, question)
 
@@ -839,8 +1016,21 @@ class Formalizer(Agentic):
 		return keys
 
 
+	def _offered_questions(self):
+		""" Returns the keys of the capabilities offered: those of the questions configured and, right after `verify_edge`,
+		`extract_edges`. """
+
+		keys = []
+		for key in self._configured_questions():
+			keys.append(key)
+			if key == 'verify_edge':
+				keys.append('extract_edges')
+
+		return keys
+
+
 	def _capabilities(self):
-		""" Returns the capabilities of the Formalizer: those of the questions configured, named after the Formalizer (e.g.,
+		""" Returns the capabilities of the Formalizer: those of the questions offered, named after the Formalizer (e.g.,
 		`extract_nodes_Formalizer`).
 
 		Returns:
@@ -860,7 +1050,7 @@ class Formalizer(Agentic):
 		self.call = {}
 
 		capabilities = []
-		for key in self._configured_questions():
+		for key in self._offered_questions():
 			capability = deepcopy(self.FUNCTIONS[key])
 			name	   = capability['function']['name'] % self.name
 			capability['function']['name'] = name

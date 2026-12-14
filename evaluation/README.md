@@ -38,8 +38,8 @@ The `match_node` runner uses the `names` baseline by default. To run its model-b
 python -m evaluation.match_node.run cases --decider laya
 ```
 
-The Formalizer runner uses the GLiNER2 model. The project dependencies must be installed, and the model may be downloaded when first
-used.
+The Formalizer runner uses the GLiNER2 model for the nodes and the Laya model for the edges (requires `pip install laya`). The project
+dependencies must be installed, and the models may be downloaded when first used.
 
 ## Scripts and dependencies
 

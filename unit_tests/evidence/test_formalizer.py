@@ -19,12 +19,11 @@ RELATION_TYPES = (
 	('works_at|teaches_at', 'person|teacher', 'organization|school', None)
 )
 
-QUESTIONS = {'extract_nodes': 'nodes', 'match_node': 'matcher', 'extract_edges': 'edges', 'verify_edge': 'verifier'}
+QUESTIONS = {'extract_nodes': 'nodes', 'match_node': 'matcher', 'verify_edge': 'verifier'}
 
 ANSWERS = {
 	'extract_nodes': [{'mention': 'Ada', 'type': 'person', 'confidence': 0.9}],
 	'match_node': {'score': 0.8, 'same': True},
-	'extract_edges': [{'src': 'person|Ada', 'relation': 'works_at', 'dst': 'organization|School', 'confidence': 0.7}],
 	'verify_edge': {'score': 0.9, 'stated': True}
 }
 
@@ -223,11 +222,10 @@ def test_pilot_rejects_partial_decider_registration():
 	assert len(_errors(logger)) == 1
 
 
-def test_direct_calls_translate_nodes_edges_and_match_questions():
-	"""Every direct capability passes its documented data and ontology details to its Decider."""
+def test_direct_calls_translate_nodes_and_match_questions():
+	"""extract_nodes and match_node pass their documented data and ontology details to their Decider."""
 	formalizer, deciders = _ready_formalizer()
 	context = [{'source': 'article'}]
-	nodes = [{'mention': 'Ada', 'id': 'person|Ada'}]
 	mention = {'mention': 'Ada', 'type': 'person|teacher', 'texts': ['Ada teaches.']}
 	known = {'id': 'person|teacher|Ada', 'description': 'A teacher.'}
 
@@ -244,17 +242,6 @@ def test_direct_calls_translate_nodes_edges_and_match_questions():
 		}
 	}
 
-	assert formalizer.extract_edges({'text': 'Ada teaches.', 'nodes': nodes}) == ANSWERS['extract_edges']
-	assert deciders['extract_edges'].requests[-1] == {
-		'name': 'extract_edges_edges',
-		'arguments': {
-			'text': 'Ada teaches.', 'nodes': nodes, 'ontology': {'relations': [
-				{'id': 'works_at', 'src': 'person', 'dst': 'organization', 'definition': 'Employment.'},
-				{'id': 'works_at|teaches_at', 'src': 'person|teacher', 'dst': 'organization|school', 'definition': ''}
-			]}
-		}
-	}
-
 	assert formalizer.match_node({'mention': mention, 'node': known, 'context': context}) == ANSWERS['match_node']
 	assert mention == {'mention': 'Ada', 'type': 'person|teacher', 'texts': ['Ada teaches.']}
 	assert deciders['match_node'].requests[-1] == {
@@ -266,22 +253,14 @@ def test_direct_calls_translate_nodes_edges_and_match_questions():
 	}
 
 
-def test_selected_types_and_relations_preserve_requested_order():
-	"""Explicit ids restrict the question to those ontology entries in caller order."""
+def test_selected_types_preserve_requested_order():
+	"""Explicit ids restrict the question to those types of the ontology in caller order."""
 	formalizer, deciders = _ready_formalizer()
-	nodes = [{'mention': 'Ada', 'id': 'person|Ada'}]
 
 	formalizer.extract_nodes({'text': 'Ada', 'types': ['organization|school', 'person']})
 	assert deciders['extract_nodes'].requests[-1]['arguments']['ontology']['types'] == [
 		{'id': 'organization|school', 'definition': ''}, {'id': 'person', 'definition': 'A person.'}
 	]
-
-	formalizer.extract_edges({'text': 'Ada', 'nodes': nodes, 'relations': ['works_at|teaches_at'], 'context': []})
-	assert deciders['extract_edges'].requests[-1]['arguments'] == {
-		'text': 'Ada', 'nodes': nodes,
-		'ontology': {'relations': [{'id': 'works_at|teaches_at', 'src': 'person|teacher', 'dst': 'organization|school',
-									'definition': ''}]}, 'context': []
-	}
 
 	formalizer.match_node({'mention': {'mention': 'School', 'type': 'organization|school'},
 						   'node': {'id': 'organization|school|School', 'description': 'A school.'}})
@@ -330,7 +309,7 @@ def test_invalid_arguments_are_logged_without_calling_decider(question, argument
 	formalizer, deciders = _ready_formalizer(logger = logger)
 	assert getattr(formalizer, question)(arguments) is None
 	assert any(message in error for error in _errors(logger))
-	assert deciders[question].requests == []
+	assert all(decider.requests == [] for decider in deciders.values())
 
 
 def test_each_invalid_argument_is_reported():
@@ -479,14 +458,173 @@ def test_verify_edge_reports_every_problem():
 
 
 def test_verify_edge_capability_and_run():
-	"""With the key configured, the Formalizer offers verify_edge and run() dispatches it."""
+	"""With the key configured, the Formalizer offers verify_edge and extract_edges, and run() dispatches verify_edge."""
 	formalizer, deciders = _ready_formalizer({'verify_edge': 'verifier'})
 	names = [capability['function']['name'] for capability in formalizer.meta['capabilities']]
-	assert names == ['verify_edge_sample']
+	assert names == ['verify_edge_sample', 'extract_edges_sample']
 
 	request = {'name': 'verify_edge_sample', 'arguments': _verify_edge_arguments()}
 	assert formalizer.run(request) == {'finish_reason': 'stop', 'message': ANSWERS['verify_edge']}
 	assert len(deciders['verify_edge'].requests) == 1
+
+
+EDGE_RELATIONS = (
+	('works_at', 'person', 'organization', 'Employment.'),
+	('works_at|teaches_at', 'person|teacher', 'organization|school', 'Teaching at a school.'),
+	('works_at|manages', 'person', 'organization', None),
+	('knows', 'person', 'person', 'Acquaintance.')
+)
+
+ADA = 'person|teacher|Ada'
+RIVERSIDE = 'organization|school|Riverside'
+BOB = 'person|Bob'
+
+EDGE_NODES = [{'mention': 'Ada', 'id': ADA}, {'mention': 'Riverside', 'id': RIVERSIDE}, {'mention': 'Bob', 'id': BOB}]
+
+
+class StatedDecider(StubDecider):
+	"""Answer verify_edge with the score of each (src, relation, dst) and 0.1 for the rest, stating those from 0.5."""
+
+	def __init__(self, scores):
+		"""Initialize a ready Decider of verify_edge with the scores of the edges it states."""
+		super().__init__('verifier', 'VERIFY_EDGE')
+		self.scores = scores
+
+	def _run(self, request):
+		"""Record a request and answer it with the score of its edge."""
+		self.requests.append(request)
+		arguments = request['arguments']
+		edge = (arguments['src']['id'], arguments['relation']['id'], arguments['dst']['id'])
+		score = self.scores.get(edge, 0.1)
+		return {'finish_reason': 'stop', 'message': {'score': score, 'stated': score >= 0.5}}
+
+
+def _edges_formalizer(scores = None, logger = None):
+	"""Return a ready Formalizer with the relations of EDGE_RELATIONS and a StatedDecider of verify_edge."""
+	if scores is None:
+		scores = {}
+	decider = StatedDecider(scores)
+	ontology = _ontology(relations = EDGE_RELATIONS)
+	formalizer = _formalizer({'verify_edge': 'verifier'}, ontology, [decider], logger)
+	formalizer.pilot(FormalizerState.READY.value)
+	assert formalizer.meta['state'] == FormalizerState.READY.value
+	return formalizer, decider
+
+
+def _asked(decider):
+	"""Return (src, relation, dst) of every question the Decider received, in order."""
+	asked = []
+	for request in decider.requests:
+		arguments = request['arguments']
+		asked.append((arguments['src']['id'], arguments['relation']['id'], arguments['dst']['id']))
+	return asked
+
+
+def test_extract_edges_asks_every_ordered_pair_from_the_most_specific_relation():
+	"""Every ordered pair with possible relations is asked, from the most specific relation to the most general and, among those
+	with the same levels, in the order of the ontology (that of its graph: works_at|manages goes from person, before person|teacher)."""
+	formalizer, decider = _edges_formalizer()
+
+	assert formalizer.extract_edges({'text': 'Ada teaches at Riverside.', 'nodes': EDGE_NODES}) == []
+	assert _asked(decider) == [
+		(ADA, 'works_at|manages', RIVERSIDE), (ADA, 'works_at|teaches_at', RIVERSIDE), (ADA, 'works_at', RIVERSIDE),
+		(ADA, 'knows', BOB),
+		(BOB, 'knows', ADA),
+		(BOB, 'works_at|manages', RIVERSIDE), (BOB, 'works_at', RIVERSIDE)
+	]
+
+
+def test_extract_edges_skips_the_ancestors_of_a_stated_relation():
+	"""A stated relation skips its ancestors for that pair only, not the relations of other branches."""
+	formalizer, decider = _edges_formalizer({(ADA, 'works_at|teaches_at', RIVERSIDE): 0.9})
+
+	formalizer.extract_edges({'text': 'Ada teaches at Riverside.', 'nodes': EDGE_NODES})
+	asked = _asked(decider)
+	assert (ADA, 'works_at|manages', RIVERSIDE) in asked
+	assert (ADA, 'works_at', RIVERSIDE) not in asked
+	assert (BOB, 'works_at', RIVERSIDE) in asked
+
+
+def test_extract_edges_returns_the_stated_edges_with_their_score():
+	"""Every stated relation is an edge with its score as confidence, in the order of the pairs and the relations."""
+	scores = {(BOB, 'works_at', RIVERSIDE): 0.6, (ADA, 'works_at|manages', RIVERSIDE): 0.7, (ADA, 'works_at|teaches_at', RIVERSIDE): 0.9,
+			  (ADA, 'knows', BOB): 0.4}
+	formalizer, _ = _edges_formalizer(scores)
+
+	assert formalizer.extract_edges({'text': 'Ada teaches at Riverside.', 'nodes': EDGE_NODES}) == [
+		{'src': ADA, 'relation': 'works_at|manages', 'dst': RIVERSIDE, 'confidence': 0.7},
+		{'src': ADA, 'relation': 'works_at|teaches_at', 'dst': RIVERSIDE, 'confidence': 0.9},
+		{'src': BOB, 'relation': 'works_at', 'dst': RIVERSIDE, 'confidence': 0.6}
+	]
+
+
+def test_extract_edges_groups_nodes_by_id_with_every_mention():
+	"""The nodes of an id are one end with all their mentions, in order and without repeating one, and never a pair with itself."""
+	formalizer, decider = _edges_formalizer()
+	nodes = [{'mention': 'Ada', 'id': ADA}, {'mention': 'Riverside', 'id': RIVERSIDE}, {'mention': 'She', 'id': ADA},
+			 {'mention': 'Ada', 'id': ADA}]
+
+	formalizer.extract_edges({'text': 'Ada teaches at Riverside. She loves it.', 'nodes': nodes})
+	sources = []
+	for request in decider.requests:
+		sources.append(request['arguments']['src'])
+	assert sources == [{'id': ADA, 'mentions': ['Ada', 'She']}] * 3
+	assert decider.requests[0]['arguments']['dst'] == {'id': RIVERSIDE, 'mentions': ['Riverside']}
+
+
+def test_extract_edges_question_has_the_relation_definition_and_context():
+	"""The Decider of verify_edge receives the text, both ends, the relation with its definition and the context."""
+	formalizer, decider = _edges_formalizer()
+	nodes = [{'mention': 'Ada', 'id': ADA}, {'mention': 'Riverside', 'id': RIVERSIDE}]
+	context = [{'source': 'article'}]
+
+	formalizer.extract_edges({'text': 'Ada teaches at Riverside.', 'nodes': nodes, 'context': context})
+	assert decider.requests[1] == {
+		'name': 'verify_edge_verifier',
+		'arguments': {
+			'text': 'Ada teaches at Riverside.',
+			'src': {'id': ADA, 'mentions': ['Ada']},
+			'relation': {'id': 'works_at|teaches_at', 'definition': 'Teaching at a school.'},
+			'dst': {'id': RIVERSIDE, 'mentions': ['Riverside']},
+			'context': context
+		}
+	}
+
+
+def test_extract_edges_only_asks_the_relations_given():
+	"""With relations, only those are asked, also for pairs whose types descend from theirs."""
+	formalizer, decider = _edges_formalizer()
+
+	formalizer.extract_edges({'text': 'Ada teaches at Riverside.', 'nodes': EDGE_NODES, 'relations': ['works_at']})
+	assert _asked(decider) == [(ADA, 'works_at', RIVERSIDE), (BOB, 'works_at', RIVERSIDE)]
+
+
+def test_extract_edges_with_fewer_than_two_ids_asks_nothing():
+	"""A single id, even with several mentions, has no pairs: the answer is empty and the Decider is not called."""
+	formalizer, decider = _edges_formalizer()
+	nodes = [{'mention': 'Ada', 'id': ADA}, {'mention': 'She', 'id': ADA}]
+
+	assert formalizer.extract_edges({'text': 'Ada teaches. She loves it.', 'nodes': nodes}) == []
+	assert decider.requests == []
+
+
+def test_extract_edges_is_offered_only_with_verify_edge():
+	"""extract_edges is offered right after verify_edge and run() dispatches it; without verify_edge, neither is offered."""
+	formalizer, decider = _edges_formalizer({(ADA, 'works_at|teaches_at', RIVERSIDE): 0.9})
+	names = [capability['function']['name'] for capability in formalizer.meta['capabilities']]
+	assert names == ['verify_edge_sample', 'extract_edges_sample']
+
+	nodes = [{'mention': 'Ada', 'id': ADA}, {'mention': 'Riverside', 'id': RIVERSIDE}]
+	request = {'name': 'extract_edges_sample', 'arguments': {'text': 'Ada teaches at Riverside.', 'nodes': nodes}}
+	edge = {'src': ADA, 'relation': 'works_at|teaches_at', 'dst': RIVERSIDE, 'confidence': 0.9}
+	assert formalizer.run(request) == {'finish_reason': 'stop', 'message': [edge]}
+
+	logger = []
+	formalizer, _ = _ready_formalizer({'extract_nodes': 'nodes'}, logger = logger)
+	names = [capability['function']['name'] for capability in formalizer.meta['capabilities']]
+	assert names == ['extract_nodes_sample']
+	assert formalizer.extract_edges({'text': 'Ada', 'nodes': nodes}) is None
+	assert 'does not answer extract_edges' in _errors(logger)[-1]
 
 
 def test_validate_ontology_accepts_hierarchy_and_requires_loaded_graph():
