@@ -1,6 +1,7 @@
 from .gl2_decider import Gl2Decider
 from .system_one_prompter import SystemOnePrompter
 from .laya_decider import LayaDecider
+from .jev_decider import JevDecider
 from .match_node_system_one_prompter import MatchNodeSystemOnePrompter
 from .verify_edge_system_one_prompter import VerifyEdgeSystemOnePrompter
 from .x_nodes_gl2_decider import XNodesGl2Decider
