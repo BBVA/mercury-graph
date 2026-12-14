@@ -636,6 +636,11 @@ class Endpoint(Agentic):
 
 				return MatchNodeLayaDecider
 
+			if class_name == 'VerifyEdgeLayaDecider':
+				from .deciders import VerifyEdgeLayaDecider
+
+				return VerifyEdgeLayaDecider
+
 			module_name = os.path.splitext(os.path.basename(file_path))[0]
 
 			spec = importlib.util.spec_from_file_location(module_name, file_path)

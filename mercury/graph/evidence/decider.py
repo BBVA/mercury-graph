@@ -2,7 +2,6 @@ from copy import deepcopy
 from enum import Enum
 
 from .agentic import Agentic
-from .agentic_graph import AgenticGraph
 
 
 class DeciderState(Enum):
@@ -128,6 +127,44 @@ class Question(Enum):
 					'type': 'object',
 					'description': 'One edge with "src", "relation", "dst" (ids) and "confidence".'
 				}
+			}
+		}
+	}
+
+	VERIFY_EDGE = {
+		'type': 'function',
+		'function': {
+			'name': 'verify_edge_%s',
+			'description': 'Decide whether a text states an edge: a relation of the ontology from one node to another.',
+			'parameters': {
+				'type': 'object',
+				'properties': {
+					'text': {
+						'type': 'string',
+						'description': 'The text that may state the edge.'
+					},
+					'src': {
+						'type': 'object',
+						'description': 'The node at the start of the edge: "id" and "mentions", every mention of it in the text.',
+						'required': ['id', 'mentions']
+					},
+					'relation': {
+						'type': 'object',
+						'description': 'The relation of the ontology: "id" and "definition".',
+						'required': ['id', 'definition']
+					},
+					'dst': {
+						'type': 'object',
+						'description': 'The node at the end of the edge: "id" and "mentions", every mention of it in the text.',
+						'required': ['id', 'mentions']
+					},
+					'context': CONTEXT_PARAMETER
+				},
+				'required': ['text', 'src', 'relation', 'dst']
+			},
+			'returns': {
+				'type': 'object',
+				'description': '"score" (0..1), how likely the text states the edge, and "stated", whether it does.'
 			}
 		}
 	}
