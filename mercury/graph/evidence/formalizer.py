@@ -50,8 +50,8 @@ class Formalizer(Agentic):
 
 	- "description" (optional): exposed in the metadata of the Formalizer. It can be a string or a list of strings.
 	- "ontology" (mandatory): the name of the [`AgenticGraph`][mercury.graph.evidence.AgenticGraph] it uses as its ontology.
-	- "extract_nodes", "extract_edges" and "match_node": the name of the Decider that answers each question. A question that is
-	missing or null is not offered.
+	- "extract_nodes", "extract_edges", "match_node" and "verify_edge": the name of the Decider that answers each question. A question
+	that is missing or null is not offered.
 
 	The ontology and the Deciders must also be in its "tools", so that the Endpoint provides them with `add_tool()`.
 
@@ -74,12 +74,14 @@ class Formalizer(Agentic):
 	| `extract_nodes` | `text`, optionally `types` (ids) and `context` | `text`, `ontology` (its types) and `context` |
 	| `extract_edges` | `text`, `nodes`, optionally `relations` (ids) and `context` | `text`, `nodes`, `ontology` and `context` |
 	| `match_node` | `mention` (no `definition`), `node` and optionally `context` | `mention` with `definition`, `node` and `context` |
+	| `verify_edge` | `text`, `src`, `relation` (an id), `dst` and optionally `context` | `text`, `src`, `relation` with `definition`, `dst` and `context` |
 
-	The `ontology` of the Decider holds the types or the relations asked for, with their definitions, and the `mention` of `match_node`
-	gets the `definition` of its type. `types` and `relations` restrict the question to some ids of the ontology; by default, all of
+	The `ontology` of the Decider holds the types or the relations asked for, with their definitions, the `mention` of `match_node`
+	gets the `definition` of its type, and the `relation` of `verify_edge` gets its `definition`. `types` and `relations` restrict the question to some ids of the ontology; by default, all of
 	them are used. The answers are those of the Decider. The arguments are validated, including the required fields of the objects
-	they contain and the ids of the nodes of `extract_edges` (a type of the ontology, "|" and a name): if they are wrong, every problem
-	is logged and the answer is None.
+	they contain and the ids of the nodes of `extract_edges` and `verify_edge` (a type of the ontology, "|" and a name). The `mentions` of
+	the ends of `verify_edge` must be a list of at least one text, and their types must be those of its relation or descendants of them.
+	If anything is wrong, every problem is logged and the answer is None.
 
 	## Types and concepts
 
@@ -101,7 +103,7 @@ class Formalizer(Agentic):
 		logger (list): an optional logger to use for logging events. It must provide an `append()` method to add new events.
 	"""
 
-	QUESTION_KEYS = ['extract_nodes', 'match_node', 'extract_edges']	# The keys of the configuration, in the order of Question.
+	QUESTION_KEYS = ['extract_nodes', 'match_node', 'extract_edges', 'verify_edge']	# The keys of the configuration, in the order of Question.
 
 	ARGUMENT_TYPES = {'string': str, 'array': list, 'object': dict, 'number': (int, float)}	# The Python type of every JSON type.
 
@@ -205,6 +207,43 @@ class Formalizer(Agentic):
 						'type': 'object',
 						'description': 'One edge with "src", "relation", "dst" (ids) and "confidence".'
 					}
+				}
+			}
+		},
+		'verify_edge': {
+			'type': 'function',
+			'function': {
+				'name': 'verify_edge_%s',
+				'description': 'Decide whether a text states an edge: a relation of the ontology from one node to another.',
+				'parameters': {
+					'type': 'object',
+					'properties': {
+						'text': {
+							'type': 'string',
+							'description': 'The text that may state the edge.'
+						},
+						'src': {
+							'type': 'object',
+							'description': 'The node at the start of the edge: "id" (e.g., "person|teacher|Elena Ruiz") and "mentions", every '
+										   'mention of it in the text.',
+							'required': ['id', 'mentions']
+						},
+						'relation': {
+							'type': 'string',
+							'description': 'The id of a relation of the ontology (e.g., "teaches_at").'
+						},
+						'dst': {
+							'type': 'object',
+							'description': 'The node at the end of the edge: "id" and "mentions", every mention of it in the text.',
+							'required': ['id', 'mentions']
+						},
+						'context': CONTEXT_PARAMETER
+					},
+					'required': ['text', 'src', 'relation', 'dst']
+				},
+				'returns': {
+					'type': 'object',
+					'description': '"score" (0..1), how likely the text states the edge, and "stated", whether it does.'
 				}
 			}
 		}
@@ -356,6 +395,22 @@ class Formalizer(Agentic):
 		return result
 
 
+	def verify_edge(self, arguments):
+		""" Answers `verify_edge`: whether a text states an edge, a relation of the ontology from one node to another.
+
+		Args:
+			arguments (dict): 'text' (str), 'src' and 'dst' ({'id', 'mentions'}), 'relation' (the id of a relation of the ontology)
+				and optionally 'context' (list).
+
+		Returns:
+			(dict): 'score' (0..1) and 'stated' (bool), or None if the Formalizer cannot answer (see `_answer()`).
+		"""
+
+		result = self._answer('verify_edge', arguments)
+
+		return result
+
+
 	def validate_initial_graph(self, ntx):
 		""" Checks that an initial graph of instances (such as the one an EvidenceGraph starts from) matches the ontology of the
 		Formalizer and describes every instance.
@@ -448,6 +503,9 @@ class Formalizer(Agentic):
 		if key == 'extract_edges':
 			return self._translate_extract_edges(arguments)
 
+		if key == 'verify_edge':
+			return self._translate_verify_edge(arguments)
+
 		return self._translate_match_node(arguments)
 
 
@@ -499,25 +557,106 @@ class Formalizer(Agentic):
 		return question, []
 
 
+	def _translate_verify_edge(self, arguments):
+		""" Returns the arguments of `verify_edge` for the Decider, with the definition of the relation, and the problems found: those of
+		the relation, of the ends or, if both are valid, of the types of the ends for the relation. """
+
+		relations, problems = self._ontology_relations([arguments['relation']])
+		problems		   += self._end_problems('src', arguments['src'])
+		problems		   += self._end_problems('dst', arguments['dst'])
+
+		if len(problems) > 0:
+			return None, problems
+
+		relation = relations[0]
+		for end in ('src', 'dst'):
+			problem = self._relation_end_problem(end, arguments[end], relation)
+			if problem is not None:
+				problems.append(problem)
+
+		if len(problems) > 0:
+			return None, problems
+
+		asked	 = {'id': relation['id'], 'definition': relation['definition']}
+		question = {'text': arguments['text'], 'src': arguments['src'], 'relation': asked, 'dst': arguments['dst']}
+		self._copy_context(arguments, question)
+
+		return question, []
+
+
+	def _end_problems(self, label, end):
+		""" Returns the problems of an end of `verify_edge`: its id is not a type of the ontology, "|" and a name, or its mentions are not
+		a list of at least one text. """
+
+		problems = []
+
+		problem = self._node_id_problem(label, end['id'])
+		if problem is not None:
+			problems.append(problem)
+
+		problem = self._mentions_problem(label, end['mentions'])
+		if problem is not None:
+			problems.append(problem)
+
+		return problems
+
+
+	def _mentions_problem(self, label, mentions):
+		""" Returns the problem of the mentions of an end of `verify_edge` that are not a list of at least one text, or None. """
+
+		if not isinstance(mentions, list) or len(mentions) == 0:
+			return 'Argument "%s" must have "mentions", a list of at least one text.' % label
+
+		all_texts = all(isinstance(mention, str) for mention in mentions)
+		if not all_texts:
+			return 'Argument "%s" has a mention that is not a text.' % label
+
+		return None
+
+
+	def _relation_end_problem(self, end, node, relation):
+		""" Returns the problem of the node at an end ('src' or 'dst') whose type is not that end of the relation or a descendant of it,
+		or None if it has none. """
+
+		concept	 = AgenticGraph.parent_of(node['id'])
+		expected = relation[end]
+
+		if AgenticGraph.descends_from(concept, expected):
+			return None
+
+		message = 'Relation "%s" goes from "%s" to "%s": "%s" "%s" is not a "%s".'
+		problem = message % (relation['id'], relation['src'], relation['dst'], end, node['id'], expected)
+
+		return problem
+
+
 	def _node_id_problems(self, nodes):
 		""" Returns a problem for every node whose id is not a type of the ontology, "|" and a name (e.g., "person|teacher|Elena Ruiz"). """
 
-		ntx = self._ontology._graph.networkx
-
 		problems = []
 		for position, node in enumerate(nodes):
-			index = node['id']
-			if not isinstance(index, str):
-				problem = 'Argument "nodes[%d]" has an id that is not a text.' % position
-				problems.append(problem)
-				continue
-
-			concept = AgenticGraph.parent_of(index)
-			if concept not in ntx.nodes:
-				problem = 'Argument "nodes[%d]" has id "%s", which is not a type of the ontology, "|" and a name.' % (position, index)
+			label	= 'nodes[%d]' % position
+			problem = self._node_id_problem(label, node['id'])
+			if problem is not None:
 				problems.append(problem)
 
 		return problems
+
+
+	def _node_id_problem(self, label, index):
+		""" Returns the problem of the id of a node (in the argument named label) that is not a type of the ontology, "|" and a name, or
+		None if it has none. """
+
+		if not isinstance(index, str):
+			return 'Argument "%s" has an id that is not a text.' % label
+
+		ntx		= self._ontology._graph.networkx
+		concept = AgenticGraph.parent_of(index)
+
+		if concept not in ntx.nodes:
+			return 'Argument "%s" has id "%s", which is not a type of the ontology, "|" and a name.' % (label, index)
+
+		return None
 
 
 	def _copy_context(self, arguments, question):

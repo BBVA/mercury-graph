@@ -19,12 +19,13 @@ RELATION_TYPES = (
 	('works_at|teaches_at', 'person|teacher', 'organization|school', None)
 )
 
-QUESTIONS = {'extract_nodes': 'nodes', 'match_node': 'matcher', 'extract_edges': 'edges'}
+QUESTIONS = {'extract_nodes': 'nodes', 'match_node': 'matcher', 'extract_edges': 'edges', 'verify_edge': 'verifier'}
 
 ANSWERS = {
 	'extract_nodes': [{'mention': 'Ada', 'type': 'person', 'confidence': 0.9}],
 	'match_node': {'score': 0.8, 'same': True},
-	'extract_edges': [{'src': 'person|Ada', 'relation': 'works_at', 'dst': 'organization|School', 'confidence': 0.7}]
+	'extract_edges': [{'src': 'person|Ada', 'relation': 'works_at', 'dst': 'organization|School', 'confidence': 0.7}],
+	'verify_edge': {'score': 0.9, 'stated': True}
 }
 
 
@@ -376,6 +377,116 @@ def test_node_ids_must_be_a_type_of_the_ontology_and_a_name():
 	assert any('"nodes[3]" has id "animal|Ada"' in error for error in errors)
 	assert not any('"nodes[4]"' in error for error in errors)
 	assert all(decider.requests == [] for decider in deciders.values())
+
+
+def _verify_edge_arguments():
+	"""Return the arguments of a valid verify_edge question: a teacher who works at a school."""
+	src = {'id': 'person|teacher|Ada', 'mentions': ['Ada', 'She']}
+	dst = {'id': 'organization|school|Riverside', 'mentions': ['Riverside']}
+	return {'text': 'Ada teaches at Riverside. She loves it.', 'src': src, 'relation': 'works_at', 'dst': dst}
+
+
+def test_verify_edge_completes_the_relation_with_its_definition():
+	"""The Decider receives the text, the ends, the relation with its definition and the context, and its answer is returned."""
+	formalizer, deciders = _ready_formalizer()
+	arguments = _verify_edge_arguments()
+	arguments['context'] = [{'source': 'article'}]
+
+	assert formalizer.verify_edge(arguments) == ANSWERS['verify_edge']
+	assert deciders['verify_edge'].requests[-1] == {
+		'name': 'verify_edge_verifier',
+		'arguments': {
+			'text': 'Ada teaches at Riverside. She loves it.',
+			'src': {'id': 'person|teacher|Ada', 'mentions': ['Ada', 'She']},
+			'relation': {'id': 'works_at', 'definition': 'Employment.'},
+			'dst': {'id': 'organization|school|Riverside', 'mentions': ['Riverside']},
+			'context': [{'source': 'article'}]
+		}
+	}
+
+
+def test_verify_edge_without_definition_or_context():
+	"""A relation without a definition gets an empty one, and a question without context has none."""
+	formalizer, deciders = _ready_formalizer()
+	arguments = _verify_edge_arguments()
+	arguments['relation'] = 'works_at|teaches_at'
+
+	formalizer.verify_edge(arguments)
+	question = deciders['verify_edge'].requests[-1]['arguments']
+	assert question['relation'] == {'id': 'works_at|teaches_at', 'definition': ''}
+	assert 'context' not in question
+
+
+def test_verify_edge_accepts_types_that_descend_from_the_relation():
+	"""Ends whose types descend from those of the relation are valid, as are ends of exactly those types."""
+	formalizer, deciders = _ready_formalizer()
+	arguments = _verify_edge_arguments()
+	arguments['src']['id'] = 'person|Ada'
+
+	assert formalizer.verify_edge(arguments) == ANSWERS['verify_edge']
+	assert len(deciders['verify_edge'].requests) == 1
+
+
+def _change(arguments, argument, field, value):
+	"""Return the arguments with one argument changed or, if field is not None, one field of it."""
+	if field is None:
+		arguments[argument] = value
+		return arguments
+
+	arguments[argument][field] = value
+	return arguments
+
+
+@pytest.mark.parametrize('argument, field, value, message', [
+	('relation', None, 'absent', 'Relation "absent" is not in the ontology'),
+	('relation', None, 4, 'Argument "relation" must be of type string'),
+	('src', None, {'id': 'person|teacher|Ada'}, 'Argument "src" is missing "mentions"'),
+	('src', 'mentions', [], 'Argument "src" must have "mentions", a list of at least one text'),
+	('dst', 'mentions', 'Riverside', 'Argument "dst" must have "mentions", a list of at least one text'),
+	('dst', 'mentions', ['Riverside', 3], 'Argument "dst" has a mention that is not a text'),
+	('src', 'id', 'person', 'Argument "src" has id "person", which is not a type of the ontology'),
+	('src', 'id', 7, 'Argument "src" has an id that is not a text'),
+	('dst', 'id', 'animal|Rex', 'Argument "dst" has id "animal|Rex", which is not a type of the ontology'),
+	('src', 'id', 'organization|Riverside',
+	 'Relation "works_at" goes from "person" to "organization": "src" "organization|Riverside" is not a "person".'),
+	('dst', 'id', 'person|Bob',
+	 'Relation "works_at" goes from "person" to "organization": "dst" "person|Bob" is not a "organization".')
+])
+def test_verify_edge_problems(argument, field, value, message):
+	"""Every problem of the arguments is logged and answered with None, without calling the Decider."""
+	logger = []
+	formalizer, deciders = _ready_formalizer(logger = logger)
+	arguments = _change(_verify_edge_arguments(), argument, field, value)
+
+	assert formalizer.verify_edge(arguments) is None
+	assert any(message in error for error in _errors(logger))
+	assert deciders['verify_edge'].requests == []
+
+
+def test_verify_edge_reports_every_problem():
+	"""A question with both ends wrong logs a problem for each of them."""
+	logger = []
+	formalizer, deciders = _ready_formalizer(logger = logger)
+	arguments = _verify_edge_arguments()
+	arguments['src']['id'] = 'organization|Riverside'
+	arguments['dst']['id'] = 'person|Bob'
+
+	assert formalizer.verify_edge(arguments) is None
+	errors = _errors(logger)
+	assert any('"src" "organization|Riverside"' in error for error in errors)
+	assert any('"dst" "person|Bob"' in error for error in errors)
+	assert deciders['verify_edge'].requests == []
+
+
+def test_verify_edge_capability_and_run():
+	"""With the key configured, the Formalizer offers verify_edge and run() dispatches it."""
+	formalizer, deciders = _ready_formalizer({'verify_edge': 'verifier'})
+	names = [capability['function']['name'] for capability in formalizer.meta['capabilities']]
+	assert names == ['verify_edge_sample']
+
+	request = {'name': 'verify_edge_sample', 'arguments': _verify_edge_arguments()}
+	assert formalizer.run(request) == {'finish_reason': 'stop', 'message': ANSWERS['verify_edge']}
+	assert len(deciders['verify_edge'].requests) == 1
 
 
 def test_validate_ontology_accepts_hierarchy_and_requires_loaded_graph():
