@@ -6,6 +6,8 @@ A [Decider](evidence.md#mercury.graph.evidence.Decider) is and Agentic that answ
 ::: mercury.graph.evidence.deciders.Gl2Decider
 ::: mercury.graph.evidence.deciders.XNodesGl2Decider
 ::: mercury.graph.evidence.deciders.XEdgesGl2Decider
+::: mercury.graph.evidence.deciders.SystemOnePrompter
+::: mercury.graph.evidence.deciders.LayaDecider
 ::: mercury.graph.evidence.deciders.MatchNodeJevDecider
 ::: mercury.graph.evidence.deciders.MatchNodeLayaDecider
 ::: mercury.graph.evidence.deciders.MatchNodeSystemOnePrompter
