@@ -5,7 +5,8 @@ class VerifyEdgeSystemOnePrompter(SystemOnePrompter):
 	""" This class handles the conversion of arguments for a `verify_edge` question using the System One API shared by JEV, Laya and
 	possibly other models.
 
-	[`VerifyEdgeLayaDecider`][mercury.graph.evidence.deciders.VerifyEdgeLayaDecider] uses this class to formulate the question.
+	[`VerifyEdgeLayaDecider`][mercury.graph.evidence.deciders.VerifyEdgeLayaDecider] and
+	[`VerifyEdgeJevDecider`][mercury.graph.evidence.deciders.VerifyEdgeJevDecider] both use this class to formulate the question.
 
 	The state has the node at the start of the edge (`src`: `id` and `mentions`), the `relation` (`id` and `definition`), the node at
 	the end (`dst`), the `text` and the `context` of the question, if any, in that order: if the state does not fit, the model cuts it

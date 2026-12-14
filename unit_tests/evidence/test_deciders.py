@@ -9,7 +9,7 @@ import requests
 from mercury.graph.evidence import DeciderState
 from mercury.graph.evidence.agentic import AgenticRunInvalidRequest, AgenticRunInvalidState
 from mercury.graph.evidence.deciders import XNodesGl2Decider, XEdgesGl2Decider, MatchNodeJevDecider, MatchNodeLayaDecider, \
-	MatchNodeSystemOnePrompter, VerifyEdgeLayaDecider, VerifyEdgeSystemOnePrompter
+	MatchNodeSystemOnePrompter, VerifyEdgeJevDecider, VerifyEdgeLayaDecider, VerifyEdgeSystemOnePrompter
 from mercury.graph.evidence.deciders.gl2_decider import Gl2Decider
 
 
@@ -18,7 +18,8 @@ from mercury.graph.evidence.deciders.gl2_decider import Gl2Decider
 	(XEdgesGl2Decider, 'EXTRACT_EDGES', 'extract_edges_Test'),
 	(MatchNodeJevDecider, 'MATCH_NODE', 'match_node_Test'),
 	(MatchNodeLayaDecider, 'MATCH_NODE', 'match_node_Test'),
-	(VerifyEdgeLayaDecider, 'VERIFY_EDGE', 'verify_edge_Test')
+	(VerifyEdgeLayaDecider, 'VERIFY_EDGE', 'verify_edge_Test'),
+	(VerifyEdgeJevDecider, 'VERIFY_EDGE', 'verify_edge_Test')
 ])
 def test_decider_capability(decider_class, question, capability):
 	""" Each concrete Decider publishes the capability of its question. """
@@ -252,6 +253,37 @@ def test_extract_edges_with_no_relations(edge_decider):
 	model.extract_relations.assert_not_called()
 
 
+def _match_node_arguments():
+	""" Returns the arguments of a match_node request with only the required fields. """
+	mention = {'mention': 'Ms. Ruiz', 'type': 'person|teacher', 'definition': 'A person who teaches at a school.'}
+	node	= {'id': 'person|teacher|Elena Ruiz', 'description': 'A science teacher at Riverside High School.'}
+
+	return {'mention': mention, 'node': node}
+
+
+def _verify_edge_arguments():
+	""" Returns the arguments of a verify_edge request with only the required fields. """
+	src		 = {'id': 'person|student|Priya Shah', 'mentions': ['Priya Shah']}
+	relation = {'id': 'works_on|leads', 'definition': 'A person leads a project.'}
+	dst		 = {'id': 'project|Aurora Drone', 'mentions': ['Aurora Drone', 'it']}
+	text	 = 'Noah Kim works on the Aurora Drone, but Priya Shah leads it.'
+
+	return {'text': text, 'src': src, 'relation': relation, 'dst': dst}
+
+
+def _request(decider, arguments):
+	""" Returns a request to the capability of the Decider. """
+	name = decider.meta['capabilities'][0]['function']['name']
+
+	return {'name': name, 'arguments': arguments}
+
+
+JEV_DECIDERS = [
+	pytest.param(MatchNodeJevDecider, _match_node_arguments, 'same', id = 'match_node'),
+	pytest.param(VerifyEdgeJevDecider, _verify_edge_arguments, 'stated', id = 'verify_edge')
+]
+
+
 @pytest.fixture
 def jev_post(monkeypatch):
 	""" Replaces the HTTP transport and isolates the test key variable. """
@@ -262,23 +294,26 @@ def jev_post(monkeypatch):
 	return post
 
 
-@pytest.mark.parametrize('score, options, same', [
+@pytest.mark.parametrize('decider_class, arguments, answer', JEV_DECIDERS)
+@pytest.mark.parametrize('score, options, decision', [
 	('0.5', {}, True),
 	('0.49', {}, False),
 	('0.7', {'threshold': 0.8}, False)
 ])
-def test_matchnodejevdecider_run(monkeypatch, jev_post, score, options, same):
-	""" Sends the question and state with the configured auth and compares the numeric score to the threshold. """
+def test_jevdecider_run(monkeypatch, jev_post, decider_class, arguments, answer, score, options, decision):
+	""" Sends the question and state of the prompter with the configured auth and compares the numeric score to the threshold. """
 	monkeypatch.setenv('TEST_DECIDER_JEV_KEY', 'unit-test-token')
 	url = 'https://jev.example.invalid/answer'
 	conf = {'url': url, 'api_key_storage': 'env:TEST_DECIDER_JEV_KEY'}
 	conf.update(options)
-	decider = MatchNodeJevDecider('Jev', conf)
-	arguments = _match_node_arguments()
-	arguments['context'] = 'The Brookdale Science Fair.'
-	jev_post.return_value.json.return_value = {'answers': {'same': {'noul': score}}}
+	decider = decider_class('Jev', conf)
+	request_arguments = arguments()
+	request_arguments['context'] = 'The Brookdale Science Fair.'
+	jev_post.return_value.json.return_value = {'answers': {answer: {'noul': score}}}
 
-	assert decider.run(_request(decider, arguments)) == {'finish_reason': 'stop', 'message': {'score': float(score), 'same': same}}
+	expected = {'finish_reason': 'stop', 'message': {'score': float(score), answer: decision}}
+
+	assert decider.run(_request(decider, request_arguments)) == expected
 	jev_post.return_value.raise_for_status.assert_called_once_with()
 	jev_post.assert_called_once()
 	assert jev_post.call_args[0] == (url,)
@@ -286,61 +321,64 @@ def test_matchnodejevdecider_run(monkeypatch, jev_post, score, options, same):
 	assert kwargs['headers'] == {'Authorization': 'Bearer unit-test-token', 'Content-Type': 'application/json'}
 	assert kwargs['timeout'] == 30
 	assert kwargs['json']['model'] == 'jev-latest'
-	assert kwargs['json']['questions']['same']['type'] == 'noul'
-	assert kwargs['json']['state'] == MatchNodeSystemOnePrompter.create_state(arguments)
+	assert kwargs['json']['questions'] == decider_class.PROMPTER.QUESTIONS
+	assert kwargs['json']['state'] == decider_class.PROMPTER.create_state(request_arguments)
 
-	arguments = _match_node_arguments()
-	decider.run(_request(decider, arguments))
+	decider.run(_request(decider, arguments()))
 	assert jev_post.call_count == 2
 	assert 'context' not in jev_post.call_args[1]['json']['state']
 
 
+@pytest.mark.parametrize('decider_class, arguments, answer', JEV_DECIDERS)
 @pytest.mark.parametrize('conf, message', [
 	({}, 'Missing "api_key_storage"'),
 	({'api_key_storage': 'file:key'}, 'Invalid "api_key_storage"'),
 	({'api_key_storage': 'env:TEST_DECIDER_JEV_KEY'}, 'Missing environment variable "TEST_DECIDER_JEV_KEY"')
 ])
-def test_matchnodejevdecider_missing_credentials(monkeypatch, jev_post, conf, message):
+def test_jevdecider_missing_credentials(monkeypatch, jev_post, decider_class, arguments, answer, conf, message):
 	""" Reports why credentials are unavailable and makes no HTTP call. """
-	decider = MatchNodeJevDecider('Jev', conf)
+	decider = decider_class('Jev', conf)
 	log_error = Mock(wraps = decider.log_error)
 	monkeypatch.setattr(decider, 'log_error', log_error)
 
 	with pytest.raises(AgenticRunInvalidState):
-		decider.run(_request(decider, _match_node_arguments()))
+		decider.run(_request(decider, arguments()))
 
 	jev_post.assert_not_called()
 	assert message in log_error.call_args_list[0][0][0]
 
 
-def test_matchnodejevdecider_invalid_name(jev_post):
+@pytest.mark.parametrize('decider_class, arguments, answer', JEV_DECIDERS)
+def test_jevdecider_invalid_name(jev_post, decider_class, arguments, answer):
 	""" Rejects a request for a different capability before contacting JEV. """
-	decider = MatchNodeJevDecider('Jev', {})
+	decider = decider_class('Jev', {})
 
 	with pytest.raises(AgenticRunInvalidRequest):
-		decider.run({'name': 'extract_nodes_Jev', 'arguments': _match_node_arguments()})
+		decider.run({'name': 'extract_nodes_Jev', 'arguments': arguments()})
 
 	jev_post.assert_not_called()
 
 
-def test_matchnodejevdecider_http_error(monkeypatch, jev_post):
+@pytest.mark.parametrize('decider_class, arguments, answer', JEV_DECIDERS)
+def test_jevdecider_http_error(monkeypatch, jev_post, decider_class, arguments, answer):
 	""" Checks the HTTP status before attempting to decode the response. """
 	monkeypatch.setenv('TEST_DECIDER_JEV_KEY', 'unit-test-token')
 	conf = {'url': 'https://jev.example.invalid/answer', 'api_key_storage': 'env:TEST_DECIDER_JEV_KEY'}
-	decider = MatchNodeJevDecider('Jev', conf)
+	decider = decider_class('Jev', conf)
 	jev_post.return_value.raise_for_status.side_effect = requests.HTTPError('request failed')
 
 	with pytest.raises(requests.HTTPError, match = 'request failed'):
-		decider.run(_request(decider, _match_node_arguments()))
+		decider.run(_request(decider, arguments()))
 
 	jev_post.return_value.json.assert_not_called()
 
 
-def test_matchnodejevdecider_dry_run(jev_post):
+@pytest.mark.parametrize('decider_class, arguments, answer', JEV_DECIDERS)
+def test_jevdecider_dry_run(jev_post, decider_class, arguments, answer):
 	""" A valid dry run works without credentials or an HTTP call. """
-	decider = MatchNodeJevDecider('Jev', {})
+	decider = decider_class('Jev', {})
 
-	assert decider.dry_run(_request(decider, _match_node_arguments())) == {'status': 0, 'description': 'Valid request.'}
+	assert decider.dry_run(_request(decider, arguments())) == {'status': 0, 'description': 'Valid request.'}
 	jev_post.assert_not_called()
 
 
@@ -386,24 +424,6 @@ class FakeLoad:
 		return self.model
 
 
-def _match_node_arguments():
-	""" Returns the arguments of a match_node request with only the required fields. """
-	mention = {'mention': 'Ms. Ruiz', 'type': 'person|teacher', 'definition': 'A person who teaches at a school.'}
-	node	= {'id': 'person|teacher|Elena Ruiz', 'description': 'A science teacher at Riverside High School.'}
-
-	return {'mention': mention, 'node': node}
-
-
-def _verify_edge_arguments():
-	""" Returns the arguments of a verify_edge request with only the required fields. """
-	src		 = {'id': 'person|student|Priya Shah', 'mentions': ['Priya Shah']}
-	relation = {'id': 'works_on|leads', 'definition': 'A person leads a project.'}
-	dst		 = {'id': 'project|Aurora Drone', 'mentions': ['Aurora Drone', 'it']}
-	text	 = 'Noah Kim works on the Aurora Drone, but Priya Shah leads it.'
-
-	return {'text': text, 'src': src, 'relation': relation, 'dst': dst}
-
-
 LAYA_DECIDERS = [
 	pytest.param(MatchNodeLayaDecider, _match_node_arguments, 'same', id = 'match_node'),
 	pytest.param(VerifyEdgeLayaDecider, _verify_edge_arguments, 'stated', id = 'verify_edge')
@@ -427,13 +447,6 @@ def _ready_laya_decider(monkeypatch, decider_class, model, conf = None, logger =
 	decider.pilot(DeciderState.READY.value)
 
 	return decider
-
-
-def _request(decider, arguments):
-	""" Returns a request to the capability of the Decider. """
-	name = decider.meta['capabilities'][0]['function']['name']
-
-	return {'name': name, 'arguments': arguments}
 
 
 @pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)

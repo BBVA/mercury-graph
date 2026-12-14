@@ -12,5 +12,6 @@ A [Decider](evidence.md#mercury.graph.evidence.Decider) is and Agentic that answ
 ::: mercury.graph.evidence.deciders.MatchNodeJevDecider
 ::: mercury.graph.evidence.deciders.MatchNodeLayaDecider
 ::: mercury.graph.evidence.deciders.MatchNodeSystemOnePrompter
+::: mercury.graph.evidence.deciders.VerifyEdgeJevDecider
 ::: mercury.graph.evidence.deciders.VerifyEdgeLayaDecider
 ::: mercury.graph.evidence.deciders.VerifyEdgeSystemOnePrompter
