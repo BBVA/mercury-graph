@@ -1,9 +1,10 @@
-""" Runs the Formalizer, with the GLiNER2 Deciders, on every case of a dataset and scores its extraction against the expected one.
+""" Runs the Formalizer, with GLiNER2 for the nodes and Laya for the edges, on every case of a dataset and scores its extraction against the expected one.
 
 For every case, the Formalizer is asked, with the text of the case:
 
 1. extract_nodes, to find the mentions of the text and their types,
-2. extract_edges, given the expected nodes of the case (those with an id), so that the edges do not depend on any linking.
+2. extract_edges, given the expected nodes of the case (those with an id), so that the edges do not depend on any linking. It asks
+   Laya (verify_edge) for every pair of nodes and possible relation.
 
 Linking the mentions to the known instances is not evaluated. Only the text of every case is used (no second call with its context).
 
@@ -25,12 +26,13 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Set
 
 from mercury.graph.evidence import AgenticGraph, Formalizer
-from mercury.graph.evidence.deciders import XEdgesGl2Decider, XNodesGl2Decider
+from mercury.graph.evidence.deciders import VerifyEdgeLayaDecider, XNodesGl2Decider
 
 from check_cases import Case, Output, get_dataset_name, load_context, load_dataset, text_type
 
 
 MODEL	= {'model': 'fastino/gliner2.5-base-v1'}
+LAYA	= {'model': 'convaiinnovations/laya'}
 
 
 @dataclass
@@ -62,13 +64,14 @@ METRICS = ('mentions', 'types', 'edges')
 
 
 def build_formalizer(ontology: AgenticGraph) -> Formalizer:
-	""" Returns a ready Formalizer that uses the ontology and answers extract_nodes and extract_edges with the GLiNER2 Deciders. """
+	""" Returns a ready Formalizer that uses the ontology and answers extract_nodes with GLiNER2 and verify_edge (and with it
+	extract_edges) with Laya. """
 
-	conf	   = {'ontology': 'ontology', 'extract_nodes': 'NodesGLiNER2', 'extract_edges': 'EdgesGLiNER2'}
+	conf	   = {'ontology': 'ontology', 'extract_nodes': 'NodesGLiNER2', 'verify_edge': 'VerifyEdgeLaya'}
 	formalizer = Formalizer(schema = 'Formalizer', extra_args = conf)
 	formalizer.tools['%s/%s' % (formalizer.id.split('/')[0], ontology.id)] = ontology
 
-	for decider in (XNodesGl2Decider('NodesGLiNER2', MODEL), XEdgesGl2Decider('EdgesGLiNER2', MODEL)):
+	for decider in (XNodesGl2Decider('NodesGLiNER2', MODEL), VerifyEdgeLayaDecider('VerifyEdgeLaya', LAYA)):
 		decider.pilot(100)
 		formalizer.add_tool(decider)
 

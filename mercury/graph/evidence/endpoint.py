@@ -621,11 +621,6 @@ class Endpoint(Agentic):
 
 				return XNodesGl2Decider
 
-			if class_name == 'XEdgesGl2Decider':
-				from .deciders import XEdgesGl2Decider
-
-				return XEdgesGl2Decider
-
 			if class_name == 'MatchNodeJevDecider':
 				from .deciders import MatchNodeJevDecider
 
@@ -635,6 +630,16 @@ class Endpoint(Agentic):
 				from .deciders import MatchNodeLayaDecider
 
 				return MatchNodeLayaDecider
+
+			if class_name == 'VerifyEdgeLayaDecider':
+				from .deciders import VerifyEdgeLayaDecider
+
+				return VerifyEdgeLayaDecider
+
+			if class_name == 'VerifyEdgeJevDecider':
+				from .deciders import VerifyEdgeJevDecider
+
+				return VerifyEdgeJevDecider
 
 			module_name = os.path.splitext(os.path.basename(file_path))[0]
 

@@ -8,15 +8,17 @@ import requests
 
 from mercury.graph.evidence import DeciderState
 from mercury.graph.evidence.agentic import AgenticRunInvalidRequest, AgenticRunInvalidState
-from mercury.graph.evidence.deciders import XNodesGl2Decider, XEdgesGl2Decider, MatchNodeJevDecider, MatchNodeLayaDecider, \
-	MatchNodeSystemOnePrompter
+from mercury.graph.evidence.deciders import XNodesGl2Decider, MatchNodeJevDecider, MatchNodeLayaDecider, \
+	MatchNodeSystemOnePrompter, VerifyEdgeJevDecider, VerifyEdgeLayaDecider, VerifyEdgeSystemOnePrompter
 from mercury.graph.evidence.deciders.gl2_decider import Gl2Decider
 
 
 @pytest.mark.parametrize('decider_class, question, capability', [
 	(XNodesGl2Decider, 'EXTRACT_NODES', 'extract_nodes_Test'),
-	(XEdgesGl2Decider, 'EXTRACT_EDGES', 'extract_edges_Test'),
-	(MatchNodeJevDecider, 'MATCH_NODE', 'match_node_Test')
+	(MatchNodeJevDecider, 'MATCH_NODE', 'match_node_Test'),
+	(MatchNodeLayaDecider, 'MATCH_NODE', 'match_node_Test'),
+	(VerifyEdgeLayaDecider, 'VERIFY_EDGE', 'verify_edge_Test'),
+	(VerifyEdgeJevDecider, 'VERIFY_EDGE', 'verify_edge_Test')
 ])
 def test_decider_capability(decider_class, question, capability):
 	""" Each concrete Decider publishes the capability of its question. """
@@ -163,91 +165,35 @@ def test_gl2_node_extraction_without_types_or_entities(gliner2_extractor):
 	model.create_schema.return_value.entities.assert_called_once_with({})
 
 
-@pytest.fixture
-def edge_decider(monkeypatch):
-	""" Return a ready edge decider and its fake GLiNER2 model. """
-	model = Mock()
-	extractor = Mock()
-	extractor.from_pretrained.return_value = model
-	decider = XEdgesGl2Decider('Edges', {'model': 'test-model'})
-	monkeypatch.setattr(decider, '_import_extractor', lambda: extractor)
-	decider.pilot(DeciderState.READY.value)
-	return decider, model
+def _match_node_arguments():
+	""" Returns the arguments of a match_node request with only the required fields. """
+	mention = {'mention': 'Ms. Ruiz', 'type': 'person|teacher', 'definition': 'A person who teaches at a school.'}
+	node	= {'id': 'person|teacher|Elena Ruiz', 'description': 'A science teacher at Riverside High School.'}
+
+	return {'mention': mention, 'node': node}
 
 
-def _span(mention, confidence):
-	""" Return a mention in the format produced by GLiNER2. """
-	return {'text': mention, 'confidence': confidence}
+def _verify_edge_arguments():
+	""" Returns the arguments of a verify_edge request with only the required fields. """
+	src		 = {'id': 'person|student|Priya Shah', 'mentions': ['Priya Shah']}
+	relation = {'id': 'works_on|leads', 'definition': 'A person leads a project.'}
+	dst		 = {'id': 'project|Aurora Drone', 'mentions': ['Aurora Drone', 'it']}
+	text	 = 'Noah Kim works on the Aurora Drone, but Priya Shah leads it.'
+
+	return {'text': text, 'src': src, 'relation': relation, 'dst': dst}
 
 
-def test_extract_edges_resolves_valid_pairs_and_keeps_specific_relations(edge_decider):
-	""" Resolve pairs to node IDs, discard invalid pairs, and keep the strongest specific edge. """
-	decider, model = edge_decider
-	arguments = {
-		'text': 'Elena leads Atlas and works on Beacon. Brookdale is near Riverside.',
-		'nodes': [
-			{'mention': 'Elena', 'id': 'person|teacher|Elena'},
-			{'mention': 'Atlas', 'id': 'project|Atlas'},
-			{'mention': 'Beacon', 'id': 'project|Beacon'},
-			{'mention': 'Brookdale', 'id': 'place|town|Brookdale'},
-			{'mention': 'Riverside', 'id': 'place|town|Riverside'},
-			{'mention': 'Unnamed', 'id': None}
-		],
-		'ontology': {'relations': [
-			{'id': 'works_on', 'src': 'person', 'dst': 'project', 'definition': 'Works on a project'},
-			{'id': 'works_on|leads', 'src': 'person', 'dst': 'project', 'definition': 'Leads a project'},
-			{'id': 'near', 'src': 'place', 'dst': 'place', 'definition': 'Is near a place'},
-			{'id': 'twinned_with', 'src': 'place', 'dst': 'place', 'definition': 'Is twinned with a place'}
-		]}
-	}
-	model.extract_json.return_value = {
-		'Works on a project': [
-			{'person': [_span('Elena', 0.9)], 'project': [_span('Atlas', 0.95), _span('Beacon', 0.7)]},
-			{'person': [_span('Brookdale', 0.9), _span('Unnamed', 0.9)], 'project': [_span('Atlas', 0.9)]},
-			{'person': [_span('Elena', 0.9)], 'project': [_span('Unknown', 0.9), _span('Riverside', 0.9)]}
-		],
-		'Leads a project': [
-			{'person': [_span('Elena', 0.9)], 'project': [_span('Atlas', 0.6)]},
-			{'person': [_span('Elena', 0.8)], 'project': [_span('Atlas', 0.85)]},
-			{'person': [_span('Elena', 0.9)], 'project': [_span('Atlas', 0.75)]}
-		],
-		'Is near a place': [{'place': [_span('Brookdale', 0.85)]}],
-		'Is twinned with a place': [{'place': []}]
-	}
-	model.extract_relations.return_value = {'relation_extraction': {'near': [
-		{'head': _span('Brookdale', 0.86), 'tail': _span('Riverside', 0.9)},
-		{'head': _span('Unknown', 0.8), 'tail': _span('Riverside', 0.9)}
-	]}}
+def _request(decider, arguments):
+	""" Returns a request to the capability of the Decider. """
+	name = decider.meta['capabilities'][0]['function']['name']
 
-	response = decider.run({'name': 'extract_edges_Edges', 'arguments': arguments})
-
-	model.extract_json.assert_called_once_with(arguments['text'], {
-		'Works on a project': ['person', 'project'],
-		'Leads a project': ['person', 'project'],
-		'Is near a place': ['place', 'place'],
-		'Is twinned with a place': ['place', 'place']
-	}, include_confidence = True)
-	model.extract_relations.assert_called_once_with(arguments['text'], {'near': 'Is near a place'}, include_confidence = True)
-	assert response['finish_reason'] == 'stop'
-	edges = sorted(response['message'], key = lambda edge: edge['relation'])
-	assert edges == [
-		{'src': 'place|town|Brookdale', 'relation': 'near', 'dst': 'place|town|Riverside', 'confidence': 0.86},
-		{'src': 'person|teacher|Elena', 'relation': 'works_on', 'dst': 'project|Beacon', 'confidence': 0.7},
-		{'src': 'person|teacher|Elena', 'relation': 'works_on|leads', 'dst': 'project|Atlas', 'confidence': 0.8}
-	]
+	return {'name': name, 'arguments': arguments}
 
 
-def test_extract_edges_with_no_relations(edge_decider):
-	""" An ontology without relations returns no edges or directed pairs. """
-	decider, model = edge_decider
-	model.extract_json.return_value = {}
-	arguments = {'text': 'Elena arrived.', 'nodes': [], 'ontology': {}}
-
-	response = decider.run({'name': 'extract_edges_Edges', 'arguments': arguments})
-
-	assert response == {'finish_reason': 'stop', 'message': []}
-	model.extract_json.assert_called_once_with(arguments['text'], {}, include_confidence = True)
-	model.extract_relations.assert_not_called()
+JEV_DECIDERS = [
+	pytest.param(MatchNodeJevDecider, _match_node_arguments, 'same', id = 'match_node'),
+	pytest.param(VerifyEdgeJevDecider, _verify_edge_arguments, 'stated', id = 'verify_edge')
+]
 
 
 @pytest.fixture
@@ -260,23 +206,26 @@ def jev_post(monkeypatch):
 	return post
 
 
-@pytest.mark.parametrize('score, options, same', [
+@pytest.mark.parametrize('decider_class, arguments, answer', JEV_DECIDERS)
+@pytest.mark.parametrize('score, options, decision', [
 	('0.5', {}, True),
 	('0.49', {}, False),
 	('0.7', {'threshold': 0.8}, False)
 ])
-def test_matchnodejevdecider_run(monkeypatch, jev_post, score, options, same):
-	""" Sends the question and state with the configured auth and compares the numeric score to the threshold. """
+def test_jevdecider_run(monkeypatch, jev_post, decider_class, arguments, answer, score, options, decision):
+	""" Sends the question and state of the prompter with the configured auth and compares the numeric score to the threshold. """
 	monkeypatch.setenv('TEST_DECIDER_JEV_KEY', 'unit-test-token')
 	url = 'https://jev.example.invalid/answer'
 	conf = {'url': url, 'api_key_storage': 'env:TEST_DECIDER_JEV_KEY'}
 	conf.update(options)
-	decider = MatchNodeJevDecider('Jev', conf)
-	arguments = _laya_arguments()
-	arguments['context'] = 'The Brookdale Science Fair.'
-	jev_post.return_value.json.return_value = {'answers': {'same': {'noul': score}}}
+	decider = decider_class('Jev', conf)
+	request_arguments = arguments()
+	request_arguments['context'] = 'The Brookdale Science Fair.'
+	jev_post.return_value.json.return_value = {'answers': {answer: {'noul': score}}}
 
-	assert decider.run(_request(decider, arguments)) == {'finish_reason': 'stop', 'message': {'score': float(score), 'same': same}}
+	expected = {'finish_reason': 'stop', 'message': {'score': float(score), answer: decision}}
+
+	assert decider.run(_request(decider, request_arguments)) == expected
 	jev_post.return_value.raise_for_status.assert_called_once_with()
 	jev_post.assert_called_once()
 	assert jev_post.call_args[0] == (url,)
@@ -284,61 +233,64 @@ def test_matchnodejevdecider_run(monkeypatch, jev_post, score, options, same):
 	assert kwargs['headers'] == {'Authorization': 'Bearer unit-test-token', 'Content-Type': 'application/json'}
 	assert kwargs['timeout'] == 30
 	assert kwargs['json']['model'] == 'jev-latest'
-	assert kwargs['json']['questions']['same']['type'] == 'noul'
-	assert kwargs['json']['state'] == MatchNodeSystemOnePrompter.create_state(arguments)
+	assert kwargs['json']['questions'] == decider_class.PROMPTER.QUESTIONS
+	assert kwargs['json']['state'] == decider_class.PROMPTER.create_state(request_arguments)
 
-	arguments = _laya_arguments()
-	decider.run(_request(decider, arguments))
+	decider.run(_request(decider, arguments()))
 	assert jev_post.call_count == 2
 	assert 'context' not in jev_post.call_args[1]['json']['state']
 
 
+@pytest.mark.parametrize('decider_class, arguments, answer', JEV_DECIDERS)
 @pytest.mark.parametrize('conf, message', [
 	({}, 'Missing "api_key_storage"'),
 	({'api_key_storage': 'file:key'}, 'Invalid "api_key_storage"'),
 	({'api_key_storage': 'env:TEST_DECIDER_JEV_KEY'}, 'Missing environment variable "TEST_DECIDER_JEV_KEY"')
 ])
-def test_matchnodejevdecider_missing_credentials(monkeypatch, jev_post, conf, message):
+def test_jevdecider_missing_credentials(monkeypatch, jev_post, decider_class, arguments, answer, conf, message):
 	""" Reports why credentials are unavailable and makes no HTTP call. """
-	decider = MatchNodeJevDecider('Jev', conf)
+	decider = decider_class('Jev', conf)
 	log_error = Mock(wraps = decider.log_error)
 	monkeypatch.setattr(decider, 'log_error', log_error)
 
 	with pytest.raises(AgenticRunInvalidState):
-		decider.run(_request(decider, _laya_arguments()))
+		decider.run(_request(decider, arguments()))
 
 	jev_post.assert_not_called()
 	assert message in log_error.call_args_list[0][0][0]
 
 
-def test_matchnodejevdecider_invalid_name(jev_post):
+@pytest.mark.parametrize('decider_class, arguments, answer', JEV_DECIDERS)
+def test_jevdecider_invalid_name(jev_post, decider_class, arguments, answer):
 	""" Rejects a request for a different capability before contacting JEV. """
-	decider = MatchNodeJevDecider('Jev', {})
+	decider = decider_class('Jev', {})
 
 	with pytest.raises(AgenticRunInvalidRequest):
-		decider.run({'name': 'extract_nodes_Jev', 'arguments': _laya_arguments()})
+		decider.run({'name': 'extract_nodes_Jev', 'arguments': arguments()})
 
 	jev_post.assert_not_called()
 
 
-def test_matchnodejevdecider_http_error(monkeypatch, jev_post):
+@pytest.mark.parametrize('decider_class, arguments, answer', JEV_DECIDERS)
+def test_jevdecider_http_error(monkeypatch, jev_post, decider_class, arguments, answer):
 	""" Checks the HTTP status before attempting to decode the response. """
 	monkeypatch.setenv('TEST_DECIDER_JEV_KEY', 'unit-test-token')
 	conf = {'url': 'https://jev.example.invalid/answer', 'api_key_storage': 'env:TEST_DECIDER_JEV_KEY'}
-	decider = MatchNodeJevDecider('Jev', conf)
+	decider = decider_class('Jev', conf)
 	jev_post.return_value.raise_for_status.side_effect = requests.HTTPError('request failed')
 
 	with pytest.raises(requests.HTTPError, match = 'request failed'):
-		decider.run(_request(decider, _laya_arguments()))
+		decider.run(_request(decider, arguments()))
 
 	jev_post.return_value.json.assert_not_called()
 
 
-def test_matchnodejevdecider_dry_run(jev_post):
+@pytest.mark.parametrize('decider_class, arguments, answer', JEV_DECIDERS)
+def test_jevdecider_dry_run(jev_post, decider_class, arguments, answer):
 	""" A valid dry run works without credentials or an HTTP call. """
-	decider = MatchNodeJevDecider('Jev', {})
+	decider = decider_class('Jev', {})
 
-	assert decider.dry_run(_request(decider, _laya_arguments())) == {'status': 0, 'description': 'Valid request.'}
+	assert decider.dry_run(_request(decider, arguments())) == {'status': 0, 'description': 'Valid request.'}
 	jev_post.assert_not_called()
 
 
@@ -352,10 +304,14 @@ class FakeLaya:
 
 
 	def predict(self, state, questions):
-		""" Records the call and answers the score as the probability of yes. """
+		""" Records the call and answers the score as the probability of yes of every question. """
 		self.calls.append((state, questions))
 
-		result = {'answers': {'same': {'noul': self.score}}}
+		answers = {}
+		for name in questions:
+			answers[name] = {'noul': self.score}
+
+		result = {'answers': answers}
 		if self.usage is not None:
 			result['usage'] = self.usage
 
@@ -380,59 +336,51 @@ class FakeLoad:
 		return self.model
 
 
-def _laya_decider(monkeypatch, conf, load, logger = None):
-	""" Returns a MatchNodeLayaDecider whose `laya.load()` is `load` (None when Laya is not installed). """
-	decider = MatchNodeLayaDecider('Laya', conf, logger = logger)
+LAYA_DECIDERS = [
+	pytest.param(MatchNodeLayaDecider, _match_node_arguments, 'same', id = 'match_node'),
+	pytest.param(VerifyEdgeLayaDecider, _verify_edge_arguments, 'stated', id = 'verify_edge')
+]
+
+
+def _laya_decider(monkeypatch, decider_class, conf, load, logger = None):
+	""" Returns a Laya Decider whose `laya.load()` is `load` (None when Laya is not installed). """
+	decider = decider_class('Laya', conf, logger = logger)
 	monkeypatch.setattr(decider, '_import_load', lambda: load)
 
 	return decider
 
 
-def _ready_laya_decider(monkeypatch, model, conf = None, logger = None):
-	""" Returns a MatchNodeLayaDecider piloted to READY with the fake model. """
+def _ready_laya_decider(monkeypatch, decider_class, model, conf = None, logger = None):
+	""" Returns a Laya Decider piloted to READY with the fake model. """
 	if conf is None:
 		conf = {'model': 'convaiinnovations/laya'}
 
-	decider = _laya_decider(monkeypatch, conf, FakeLoad(model), logger = logger)
+	decider = _laya_decider(monkeypatch, decider_class, conf, FakeLoad(model), logger = logger)
 	decider.pilot(DeciderState.READY.value)
 
 	return decider
 
 
-def _request(decider, arguments):
-	""" Returns a request to the capability of the Decider. """
-	name = decider.meta['capabilities'][0]['function']['name']
+@pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)
+def test_layadecider_starts_in_the_initial_state(decider_class, arguments, answer):
+	""" A Laya Decider is created in the initial state, without loading the model. """
+	decider = decider_class('Laya', {'model': 'convaiinnovations/laya'})
 
-	return {'name': name, 'arguments': arguments}
-
-
-def _laya_arguments():
-	""" Returns the arguments of a request with only the required fields. """
-	mention = {'mention': 'Ms. Ruiz', 'type': 'person|teacher', 'definition': 'A person who teaches at a school.'}
-	node	= {'id': 'person|teacher|Elena Ruiz', 'description': 'A science teacher at Riverside High School.'}
-
-	return {'mention': mention, 'node': node}
-
-
-def test_matchnodelayadecider_capability():
-	""" The Decider exposes match_node. """
-	decider = MatchNodeLayaDecider('Laya', {'model': 'convaiinnovations/laya'})
-
-	assert decider.question == 'MATCH_NODE'
-	assert decider.meta['capabilities'][0]['function']['name'] == 'match_node_Laya'
 	assert decider.meta['state'] == DeciderState.INITIAL.value
+	assert decider._model is None
 
 
+@pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)
 @pytest.mark.parametrize('installed, expected_state', [
 	(True, DeciderState.READY.value),
 	(False, DeciderState.ERR_MODEL_INIT.value)
 ])
-def test_matchnodelayadecider_optional_import(monkeypatch, installed, expected_state):
+def test_layadecider_optional_import(monkeypatch, decider_class, arguments, answer, installed, expected_state):
 	""" Piloting imports the loader when Laya is available and reports an error when it is absent. """
 	load = FakeLoad(FakeLaya(0.9))
 	module = Mock(load = load) if installed else None
 	monkeypatch.setitem(sys.modules, 'laya', module)
-	decider = MatchNodeLayaDecider('Laya', {'model': 'fake-laya'})
+	decider = decider_class('Laya', {'model': 'fake-laya'})
 
 	decider.pilot(DeciderState.READY.value)
 
@@ -440,23 +388,25 @@ def test_matchnodelayadecider_optional_import(monkeypatch, installed, expected_s
 	assert load.calls == ([('fake-laya', {})] if installed else [])
 
 
-def test_matchnodelayadecider_pilot_loads_the_model(monkeypatch):
+@pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)
+def test_layadecider_pilot_loads_the_model(monkeypatch, decider_class, arguments, answer):
 	""" Piloting loads the model with the options that are not null and makes the Decider ready. """
 	model = FakeLaya(0.9)
 	load  = FakeLoad(model)
 	conf  = {'model': 'convaiinnovations/laya', 'subfolder': 'typed-decisions', 'device': None}
 
-	decider = _laya_decider(monkeypatch, conf, load)
+	decider = _laya_decider(monkeypatch, decider_class, conf, load)
 	decider.pilot(DeciderState.READY.value)
 
 	assert decider.meta['state'] == DeciderState.READY.value
 	assert load.calls == [('convaiinnovations/laya', {'subfolder': 'typed-decisions'})]
 
 
-def test_matchnodelayadecider_pilot_just_once(monkeypatch):
+@pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)
+def test_layadecider_pilot_just_once(monkeypatch, decider_class, arguments, answer):
 	""" Each call with just_once advances one state and the model loads only once. """
 	load = FakeLoad(FakeLaya(0.9))
-	decider = _laya_decider(monkeypatch, {'model': 'convaiinnovations/laya'}, load)
+	decider = _laya_decider(monkeypatch, decider_class, {'model': 'convaiinnovations/laya'}, load)
 	decider.pilot(DeciderState.READY.value, just_once = True)
 
 	assert decider.meta['state'] == DeciderState.MODEL_LOADED_OK.value
@@ -467,15 +417,16 @@ def test_matchnodelayadecider_pilot_just_once(monkeypatch):
 	assert load.calls == [('convaiinnovations/laya', {})]
 
 
+@pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)
 @pytest.mark.parametrize('conf, load', [
 	({}, FakeLoad(FakeLaya(0.9))),
 	({'model': 'convaiinnovations/laya'}, None),
 	({'model': 'convaiinnovations/laya'}, FakeLoad(error = OSError('not found')))
 ])
-def test_matchnodelayadecider_pilot_errors(monkeypatch, conf, load):
+def test_layadecider_pilot_errors(monkeypatch, decider_class, arguments, answer, conf, load):
 	""" Without a model, without Laya or when the model fails to load, the Decider logs an error and stays in error state. """
 	logger	= []
-	decider = _laya_decider(monkeypatch, conf, load, logger = logger)
+	decider = _laya_decider(monkeypatch, decider_class, conf, load, logger = logger)
 	decider.pilot(DeciderState.READY.value)
 
 	assert decider.meta['state'] == DeciderState.ERR_MODEL_INIT.value
@@ -486,28 +437,101 @@ def test_matchnodelayadecider_pilot_errors(monkeypatch, conf, load):
 	assert decider.meta['state'] == DeciderState.ERR_MODEL_INIT.value
 
 
-@pytest.mark.parametrize('score, threshold, same', [
+@pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)
+@pytest.mark.parametrize('score, threshold, decision', [
 	(0.7, None, True),
 	(0.3, None, False),
 	(0.5, None, True),
 	(0.7, 0.8, False),
 	(0.3, 0.2, True)
 ])
-def test_matchnodelayadecider_run_answers_score_and_same(monkeypatch, score, threshold, same):
-	""" The score is the probability of yes, and the mention is the known instance from the threshold on. """
+def test_layadecider_run_answers_score_and_decision(monkeypatch, decider_class, arguments, answer, score, threshold, decision):
+	""" The score is the probability of yes, and the decision, named after the question of the prompter, is yes from the threshold
+	on. """
 	conf = {'model': 'convaiinnovations/laya'}
 	if threshold is not None:
 		conf['threshold'] = threshold
 
-	decider	 = _ready_laya_decider(monkeypatch, FakeLaya(score), conf = conf)
-	response = decider.run(_request(decider, _laya_arguments()))
+	decider	 = _ready_laya_decider(monkeypatch, decider_class, FakeLaya(score), conf = conf)
+	response = decider.run(_request(decider, arguments()))
 
-	assert response == {'finish_reason': 'stop', 'message': {'score': score, 'same': same}}
+	assert response == {'finish_reason': 'stop', 'message': {'score': score, answer: decision}}
+
+
+@pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)
+def test_layadecider_run_asks_the_prompter(monkeypatch, decider_class, arguments, answer):
+	""" Laya is asked the state and the questions of the prompter of the Decider. """
+	request_arguments = arguments()
+	request_arguments['context'] = 'The Brookdale Science Fair.'
+
+	model	= FakeLaya(0.9)
+	decider = _ready_laya_decider(monkeypatch, decider_class, model)
+	decider.run(_request(decider, request_arguments))
+
+	prompter = decider_class.PROMPTER
+	expected = (prompter.create_state(request_arguments), prompter.QUESTIONS)
+
+	assert model.calls[0] == expected
+
+
+@pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)
+@pytest.mark.parametrize('usage, logged', [
+	(None, False),
+	({'truncated': False}, False),
+	({'truncated': True, 'state_tokens_dropped': 42}, True)
+])
+def test_layadecider_run_logs_a_cut(monkeypatch, decider_class, arguments, answer, usage, logged):
+	""" A state that does not fit the model is logged as a message. """
+	logger	= []
+	decider = _ready_laya_decider(monkeypatch, decider_class, FakeLaya(0.9, usage = usage), logger = logger)
+	decider.run(_request(decider, arguments()))
+
+	messages = [event['message'] for event in logger if event['type'] == 'message']
+
+	assert len(messages) == int(logged)
+	if logged:
+		assert '42 tokens' in messages[0]
+
+
+@pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)
+def test_layadecider_run_invalid_name(monkeypatch, decider_class, arguments, answer):
+	""" A request to another function is invalid. """
+	decider = _ready_laya_decider(monkeypatch, decider_class, FakeLaya(0.9))
+	request = {'name': 'extract_nodes_Laya', 'arguments': arguments()}
+
+	with pytest.raises(AgenticRunInvalidRequest):
+		decider.run(request)
+
+
+@pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)
+def test_layadecider_run_not_ready(decider_class, arguments, answer):
+	""" A Decider that is not ready cannot answer. """
+	decider = decider_class('Laya', {'model': 'convaiinnovations/laya'})
+
+	with pytest.raises(AgenticRunInvalidState):
+		decider.run(_request(decider, arguments()))
+
+
+@pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)
+def test_layadecider_dry_run(decider_class, arguments, answer):
+	""" A dry run accepts the request: the Endpoint validates it. """
+	decider = decider_class('Laya', {'model': 'convaiinnovations/laya'})
+
+	assert decider.dry_run(_request(decider, arguments()))['status'] == 0
+
+
+@pytest.mark.parametrize('decider_class, arguments, answer', LAYA_DECIDERS)
+def test_layadecider_close_releases_the_model(monkeypatch, decider_class, arguments, answer):
+	""" Closing releases the model. """
+	decider = _ready_laya_decider(monkeypatch, decider_class, FakeLaya(0.9))
+	decider.close(endpoint_locked = False)
+
+	assert decider._model is None
 
 
 def test_MatchNodeSystemOnePrompter_create_state():
 	""" The state has the known instance, the mention with the definition of its type and the context, in that order. """
-	arguments = _laya_arguments()
+	arguments = _match_node_arguments()
 	arguments['node']['names'] = ['Elena Ruiz', 'Ms. Ruiz']
 	arguments['mention']['texts'] = ['Ms. Ruiz took the team to the fair.']
 	arguments['context'] = 'The Brookdale Science Fair.'
@@ -531,75 +555,42 @@ def test_MatchNodeSystemOnePrompter_create_state():
 
 def test_MatchNodeSystemOnePrompter_create_state_leaves_out_missing_fields():
 	""" The optional fields that the arguments do not have are not in the state. """
-	laya_state = MatchNodeSystemOnePrompter.create_state(_laya_arguments())
+	laya_state = MatchNodeSystemOnePrompter.create_state(_match_node_arguments())
 
 	assert list(laya_state) == ['known_instance', 'mention']
 	assert list(laya_state['known_instance']) == ['id', 'description']
 	assert list(laya_state['mention']) == ['mention', 'type', 'type_definition']
 
 
-def test_matchnodelayadecider_run_asks_the_prompter(monkeypatch):
-	""" Laya is asked the state and the questions of MatchNodeSystemOnePrompter. """
-	arguments = _laya_arguments()
+def test_VerifyEdgeSystemOnePrompter_create_state():
+	""" The state has the edge (src, relation and dst), the text and the context, in that order, so that the context and then the
+	text are cut first. """
+	arguments = _verify_edge_arguments()
 	arguments['context'] = 'The Brookdale Science Fair.'
 
-	model	= FakeLaya(0.9)
-	decider = _ready_laya_decider(monkeypatch, model)
-	decider.run(_request(decider, arguments))
+	laya_state = VerifyEdgeSystemOnePrompter.create_state(arguments)
 
-	expected = (MatchNodeSystemOnePrompter.create_state(arguments), MatchNodeSystemOnePrompter.QUESTIONS)
-
-	assert model.calls[0] == expected
-
-
-@pytest.mark.parametrize('usage, logged', [
-	(None, False),
-	({'truncated': False}, False),
-	({'truncated': True, 'state_tokens_dropped': 42}, True)
-])
-def test_matchnodelayadecider_run_logs_a_cut(monkeypatch, usage, logged):
-	""" A state that does not fit the model is logged as a message. """
-	logger	= []
-	decider = _ready_laya_decider(monkeypatch, FakeLaya(0.9, usage = usage), logger = logger)
-	decider.run(_request(decider, _laya_arguments()))
-
-	messages = [event['message'] for event in logger if event['type'] == 'message']
-
-	assert len(messages) == int(logged)
-	if logged:
-		assert '42 tokens' in messages[0]
+	assert list(laya_state) == ['src', 'relation', 'dst', 'text', 'context']
+	assert laya_state['src'] == {'id': 'person|student|Priya Shah', 'mentions': ['Priya Shah']}
+	assert laya_state['relation'] == {'id': 'works_on|leads', 'definition': 'A person leads a project.'}
+	assert laya_state['dst'] == {'id': 'project|Aurora Drone', 'mentions': ['Aurora Drone', 'it']}
+	assert laya_state['text'] == 'Noah Kim works on the Aurora Drone, but Priya Shah leads it.'
+	assert laya_state['context'] == 'The Brookdale Science Fair.'
 
 
-def test_matchnodelayadecider_run_invalid_name(monkeypatch):
-	""" A request to another function is invalid. """
-	decider = _ready_laya_decider(monkeypatch, FakeLaya(0.9))
-	request = {'name': 'extract_nodes_Laya', 'arguments': _laya_arguments()}
+def test_VerifyEdgeSystemOnePrompter_create_state_without_context():
+	""" Without a context in the arguments, the state has none. """
+	laya_state = VerifyEdgeSystemOnePrompter.create_state(_verify_edge_arguments())
 
-	with pytest.raises(AgenticRunInvalidRequest):
-		decider.run(request)
+	assert list(laya_state) == ['src', 'relation', 'dst', 'text']
 
 
-def test_matchnodelayadecider_run_not_ready():
-	""" A Decider that is not ready cannot answer. """
-	decider = MatchNodeLayaDecider('Laya', {'model': 'convaiinnovations/laya'})
-
-	with pytest.raises(AgenticRunInvalidState):
-		decider.run(_request(decider, _laya_arguments()))
-
-
-def test_matchnodelayadecider_dry_run():
-	""" A dry run accepts the request: the Endpoint validates it. """
-	decider = MatchNodeLayaDecider('Laya', {'model': 'convaiinnovations/laya'})
-
-	assert decider.dry_run(_request(decider, _laya_arguments()))['status'] == 0
-
-
-def test_matchnodelayadecider_close_releases_the_model(monkeypatch):
-	""" Closing releases the model. """
-	decider = _ready_laya_decider(monkeypatch, FakeLaya(0.9))
-	decider.close(endpoint_locked = False)
-
-	assert decider._model is None
+def test_VerifyEdgeSystemOnePrompter_asks_whether_the_text_states_the_edge():
+	""" The prompter formulates VERIFY_EDGE with one question, "stated", whose answer is a probability of yes. """
+	assert VerifyEdgeSystemOnePrompter.QUESTION == 'VERIFY_EDGE'
+	assert VerifyEdgeSystemOnePrompter.ANSWER == 'stated'
+	assert list(VerifyEdgeSystemOnePrompter.QUESTIONS) == ['stated']
+	assert VerifyEdgeSystemOnePrompter.QUESTIONS['stated']['type'] == 'noul'
 
 
 # if __name__ == "__main__":
