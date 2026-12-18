@@ -20,7 +20,9 @@ class DummyDecider(Decider):
 @pytest.mark.parametrize('question, function_name, required', [
 	('EXTRACT_NODES', 'extract_nodes_test_schema', ['text', 'ontology']),
 	('MATCH_NODE', 'match_node_test_schema', ['mention', 'node']),
-	('EXTRACT_EDGES', 'extract_edges_test_schema', ['text', 'nodes', 'ontology'])
+	('EXTRACT_EDGES', 'extract_edges_test_schema', ['text', 'nodes', 'ontology']),
+	('DESCRIBE_NODE', 'describe_node_test_schema', ['mention', 'type', 'text', 'max_description_length']),
+	('UPDATE_DESCRIPTION', 'update_description_test_schema', ['description', 'mention', 'type', 'text', 'max_description_length'])
 ])
 def test_question_capability(question, function_name, required):
 	""" Valid question keys produce named tools with their documented required arguments. """
@@ -29,6 +31,8 @@ def test_question_capability(question, function_name, required):
 	assert capability['type'] == 'function'
 	assert capability['function']['name'] == function_name
 	assert capability['function']['parameters']['required'] == required
+	if question in ('DESCRIBE_NODE', 'UPDATE_DESCRIPTION'):
+		assert capability['function']['returns']['type'] == 'string'
 
 
 @pytest.mark.parametrize('question', [None, '', 'UNKNOWN', 'extract_nodes'])
@@ -109,7 +113,7 @@ def test_decider_metadata_description(conf, description):
 	assert decider.meta == {'state': DeciderState.INITIAL.value, 'description': description, 'capabilities': []}
 
 
-@pytest.mark.parametrize('question', ['EXTRACT_NODES', 'MATCH_NODE', 'EXTRACT_EDGES'])
+@pytest.mark.parametrize('question', ['EXTRACT_NODES', 'MATCH_NODE', 'EXTRACT_EDGES', 'DESCRIBE_NODE', 'UPDATE_DESCRIPTION'])
 def test_decider_metadata_capability(question):
 	""" Subclasses can publish their supported question by rebuilding metadata. """
 	decider = DummyDecider(schema = 'test_schema', extra_args = {})

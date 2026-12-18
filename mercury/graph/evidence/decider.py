@@ -2,7 +2,6 @@ from copy import deepcopy
 from enum import Enum
 
 from .agentic import Agentic
-from .agentic_graph import AgenticGraph
 
 
 class DeciderState(Enum):
@@ -128,6 +127,82 @@ class Question(Enum):
 					'type': 'object',
 					'description': 'One edge with "src", "relation", "dst" (ids) and "confidence".'
 				}
+			}
+		}
+	}
+
+	DESCRIBE_NODE = {
+		'type': 'function',
+		'function': {
+			'name': 'describe_node_%s',
+			'description': 'Write a description of a node from a mention and the text that mentions it.',
+			'parameters': {
+				'type': 'object',
+				'properties': {
+					'mention': {
+						'type': 'string',
+						'description': 'The mention of the node as it appears in the text.'
+					},
+					'type': {
+						'type': 'object',
+						'description': 'The ontology type of the node: "id" and "definition".',
+						'required': ['id', 'definition']
+					},
+					'text': {
+						'type': 'string',
+						'description': 'The paragraph that mentions the node.'
+					},
+					'max_description_length': {
+						'type': 'integer',
+						'description': 'The maximum number of characters in the description.'
+					},
+					'context': CONTEXT_PARAMETER
+				},
+				'required': ['mention', 'type', 'text', 'max_description_length']
+			},
+			'returns': {
+				'type': 'string',
+				'description': 'A concise description of the node, based only on facts in the text.'
+			}
+		}
+	}
+
+	UPDATE_DESCRIPTION = {
+		'type': 'function',
+		'function': {
+			'name': 'update_description_%s',
+			'description': 'Update a node description with facts from a new paragraph.',
+			'parameters': {
+				'type': 'object',
+				'properties': {
+					'description': {
+						'type': 'string',
+						'description': 'The current description of the node.'
+					},
+					'mention': {
+						'type': 'string',
+						'description': 'The mention of the node as it appears in the text.'
+					},
+					'type': {
+						'type': 'object',
+						'description': 'The ontology type of the node: "id" and "definition".',
+						'required': ['id', 'definition']
+					},
+					'text': {
+						'type': 'string',
+						'description': 'The new paragraph that mentions the node.'
+					},
+					'max_description_length': {
+						'type': 'integer',
+						'description': 'The maximum number of characters in the description.'
+					},
+					'context': CONTEXT_PARAMETER
+				},
+				'required': ['description', 'mention', 'type', 'text', 'max_description_length']
+			},
+			'returns': {
+				'type': 'string',
+				'description': 'The updated node description, based only on facts in the current description and the new text.'
 			}
 		}
 	}
