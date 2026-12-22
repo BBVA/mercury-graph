@@ -19,14 +19,16 @@
 		// "extra_args" is given to the formalizer's constructor.
 		"extra_args": {
 			// The description will be exposed in the Formalizer's Agentic API. It can be a string or a list of strings.
-			"description": "This Agentic Formalizer extracts entities and relationships from text using the ontology.",
+			"description": "This Formalizer extracts entities and relationships and can write node descriptions using the ontology.",
 
 			// The "name" of the AgenticGraph in ontologies.jsonc that the Formalizer uses as its ontology (mandatory). It is validated
 			// while piloting.
 			"ontology": "ontology",
 
-			// Every question the Formalizer answers has a key: "extract_nodes", "match_node" and "extract_edges" with the "name" of the
-			// Decider (in deciders.jsonc) that answers it. If it is missing or null, the question is not exposed by the Formalizer.
+			// Every question the Formalizer answers has a key with the "name" of its Decider (in deciders.jsonc). If it is missing or
+			// null, the question is not exposed by the Formalizer. Description questions use the same max_description_length in characters.
+			// It defaults to 500. Set this key to change the limit:
+			// "max_description_length": 500,
 
 			// extract_nodes: every mention of a type of the ontology in a text.
 			"extract_nodes": "NodesGLiNER2",
@@ -34,12 +36,20 @@
 			// extract_edges: every edge of a relation of the ontology between the nodes of a text.
 			"extract_edges": "EdgesGLiNER2",
 
-			// match_node: whether a mention is a known instance. To expose it, uncomment MatchNodeLaya in deciders.jsonc, set it here
-			// ("match_node": "MatchNodeLaya") and add it to "tools" below.
-			"match_node": null
+			// match_node: whether a mention is a known instance. Set it to the name of its configured Decider to expose it.
+			"match_node": null,
+
+			// describe_node: writes an initial description from a mention and its paragraph. Set it to the name of its configured Decider
+			// to expose it, then add that Decider to "tools" below.
+			"describe_node": null,
+
+			// update_description: updates an existing description with a new paragraph. Set it to the name of its configured Decider
+			// to expose it, then add that Decider to "tools" below.
+			"update_description": null
 		},
 
 		// The ontology and the Deciders, so that the Endpoint will provide them to the Formalizer.
 		"tools": ["ontology", "NodesGLiNER2", "EdgesGLiNER2"]
+		// Add "DescribeNodeLitellm" and "UpdateDescriptionLitellm" to this list when enabling those questions.
 	}
 }
