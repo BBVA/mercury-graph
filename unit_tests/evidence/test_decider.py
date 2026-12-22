@@ -20,7 +20,7 @@ class DummyDecider(Decider):
 @pytest.mark.parametrize('question, function_name, required', [
 	('EXTRACT_NODES', 'extract_nodes_test_schema', ['text', 'ontology']),
 	('MATCH_NODE', 'match_node_test_schema', ['mention', 'node']),
-	('EXTRACT_EDGES', 'extract_edges_test_schema', ['text', 'nodes', 'ontology']),
+	('VERIFY_EDGE', 'verify_edge_test_schema', ['text', 'src', 'relation', 'dst']),
 	('DESCRIBE_NODE', 'describe_node_test_schema', ['mention', 'type', 'text', 'max_description_length']),
 	('UPDATE_DESCRIPTION', 'update_description_test_schema', ['description', 'mention', 'type', 'text', 'max_description_length'])
 ])
@@ -113,7 +113,7 @@ def test_decider_metadata_description(conf, description):
 	assert decider.meta == {'state': DeciderState.INITIAL.value, 'description': description, 'capabilities': []}
 
 
-@pytest.mark.parametrize('question', ['EXTRACT_NODES', 'MATCH_NODE', 'EXTRACT_EDGES', 'DESCRIBE_NODE', 'UPDATE_DESCRIPTION'])
+@pytest.mark.parametrize('question', ['EXTRACT_NODES', 'MATCH_NODE', 'VERIFY_EDGE', 'DESCRIBE_NODE', 'UPDATE_DESCRIPTION'])
 def test_decider_metadata_capability(question):
 	""" Subclasses can publish their supported question by rebuilding metadata. """
 	decider = DummyDecider(schema = 'test_schema', extra_args = {})

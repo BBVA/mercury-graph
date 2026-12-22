@@ -137,7 +137,7 @@ def save_run(path: str, run: dict, mentions: List[dict]) -> None:
 def parse_args() -> argparse.Namespace:
 	parser = argparse.ArgumentParser(description = 'Runs match_node on a dataset and saves and prints its scores.')
 	parser.add_argument('dataset', nargs = '?', default = 'cases', help = 'the dataset: %s or a .jsonl file' % ', '.join(cases.CASES))
-	parser.add_argument('--decider', default = 'names', help = 'names, laya, laya/<subfolder> or laya:<folder>')
+	parser.add_argument('--decider', default = 'names', help = 'names, laya, laya/<subfolder>, laya:<folder> or jev')
 	parser.add_argument('--threshold', type = float, default = deciders.THRESHOLD, help = 'the threshold of "same"')
 	parser.add_argument('--out', help = 'the file of the run (by default, in runs/)')
 	parser.add_argument('-v', action = 'store_true', help = 'list the pairs whose answer is wrong')

@@ -20,10 +20,15 @@ the endpoint template. Configuring them exposes the Formalizer capabilities; `Ev
 
 ::: mercury.graph.evidence.deciders.Gl2Decider
 ::: mercury.graph.evidence.deciders.XNodesGl2Decider
-::: mercury.graph.evidence.deciders.XEdgesGl2Decider
+::: mercury.graph.evidence.deciders.SystemOnePrompter
+::: mercury.graph.evidence.deciders.LayaDecider
+::: mercury.graph.evidence.deciders.JevDecider
 ::: mercury.graph.evidence.deciders.MatchNodeJevDecider
 ::: mercury.graph.evidence.deciders.MatchNodeLayaDecider
 ::: mercury.graph.evidence.deciders.MatchNodeSystemOnePrompter
 ::: mercury.graph.evidence.deciders.LitellmGenerativeDecider
 ::: mercury.graph.evidence.deciders.DescribeNodeLitellmDecider
 ::: mercury.graph.evidence.deciders.UpdateDescriptionLitellmDecider
+::: mercury.graph.evidence.deciders.VerifyEdgeJevDecider
+::: mercury.graph.evidence.deciders.VerifyEdgeLayaDecider
+::: mercury.graph.evidence.deciders.VerifyEdgeSystemOnePrompter

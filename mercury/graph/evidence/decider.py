@@ -17,8 +17,7 @@ class DeciderState(Enum):
 
 ONTOLOGY_PARAMETER = {
 	'type': 'object',
-	'description': 'The ontology, or the part of it to use: "types", a list of {"id", "definition"} (e.g., "person|teacher"), and '
-				   '"relations", a list of {"id", "src", "dst", "definition"}.'
+	'description': 'The ontology, or the part of it to use: "types", a list of {"id", "definition"} (e.g., "person|teacher").'
 }
 
 CONTEXT_PARAMETER = {
@@ -96,37 +95,40 @@ class Question(Enum):
 		}
 	}
 
-	EXTRACT_EDGES = {
+	VERIFY_EDGE = {
 		'type': 'function',
 		'function': {
-			'name': 'extract_edges_%s',
-			'description': 'Identify the edges of the relations of an ontology between the nodes of a text.',
+			'name': 'verify_edge_%s',
+			'description': 'Decide whether a text states an edge: a relation of the ontology from one node to another.',
 			'parameters': {
 				'type': 'object',
 				'properties': {
 					'text': {
 						'type': 'string',
-						'description': 'Text from which to identify edges.'
+						'description': 'The text that may state the edge.'
 					},
-					'nodes': {
-						'type': 'array',
-						'items': {
-							'type': 'object',
-							'required': ['mention', 'id']
-						},
-						'description': 'The nodes of the text, with "mention" and "id".'
+					'src': {
+						'type': 'object',
+						'description': 'The node at the start of the edge: "id" and "mentions", every mention of it in the text.',
+						'required': ['id', 'mentions']
 					},
-					'ontology': ONTOLOGY_PARAMETER,
+					'relation': {
+						'type': 'object',
+						'description': 'The relation of the ontology: "id" and "definition".',
+						'required': ['id', 'definition']
+					},
+					'dst': {
+						'type': 'object',
+						'description': 'The node at the end of the edge: "id" and "mentions", every mention of it in the text.',
+						'required': ['id', 'mentions']
+					},
 					'context': CONTEXT_PARAMETER
 				},
-				'required': ['text', 'nodes', 'ontology']
+				'required': ['text', 'src', 'relation', 'dst']
 			},
 			'returns': {
-				'type': 'array',
-				'items': {
-					'type': 'object',
-					'description': 'One edge with "src", "relation", "dst" (ids) and "confidence".'
-				}
+				'type': 'object',
+				'description': '"score" (0..1), how likely the text states the edge, and "stated", whether it does.'
 			}
 		}
 	}
@@ -213,8 +215,8 @@ class Question(Enum):
 		""" Returns the capability for a valid question key completed with the given name.
 
 		Args:
-			question (str): The key of the question to get the capability for. E.g. 'EXTRACT_EDGES'
-			name (str): The name to complete the capability with. E.g. 'my_decider' makes the previous example 'extract_edges_my_decider'.
+			question (str): The key of the question to get the capability for. E.g. 'EXTRACT_NODES'
+			name (str): The name to complete the capability with. E.g. 'my_decider' makes the previous example 'extract_nodes_my_decider'.
 
 		Returns:
 			(dict): The capability dictionary for the given question and name. Or None if the question key is invalid.
