@@ -3,15 +3,17 @@
 A small, hand-written set of texts with the expected output of a Formalizer that links what it finds to what is already known. It is
 meant to compare versions of the Formalizer (or other models) on the same cases, not to claim a general accuracy: it is far too small.
 
-It is not part of the unit tests: it downloads the GLiNER2 model and its scores measure the model, they do not pass or fail.
+It is not part of the unit tests: it downloads the GLiNER2 and Laya models (Laya needs `pip install laya` and Python 3.10 or later)
+and its scores measure the models, they do not pass or fail.
 
 - `cases.json`: 70 short texts about a school, with the ontology and the initial graph of the `mge new` template. The texts are
   synthetic: they come from (or are variations of) the Markdown documents of the template.
 - `hard_cases.json`: 26 more texts in the same story, written to be hard for `match_node` (see [Writing new cases](#writing-new-cases)).
 - `check_cases.py`: checks that every expected id and edge is valid against the ontology of the template (run it after editing the
   cases).
-- `run_eval.py`: runs the Formalizer, with the GLiNER2 Deciders, on every case (`extract_nodes` on the text, and `extract_edges`
-  given the expected nodes of the case) and scores its extraction against the expected one.
+- `run_eval.py`: runs the Formalizer, with GLiNER2 for the nodes and Laya for the edges, on every case (`extract_nodes` on the text,
+  and `extract_edges` given the expected nodes of the case, which asks Laya `verify_edge` for every pair of nodes and possible
+  relation) and scores its extraction against the expected one.
 
 The cases are also the datasets `cases` and `hard_cases` of the evaluation of `match_node` (see [its README](../match_node/README.md)).
 
