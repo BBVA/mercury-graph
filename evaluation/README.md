@@ -34,13 +34,45 @@ To also evaluate the harder cases with `match_node`, run:
 python -m evaluation.match_node.run hard_cases
 ```
 
-The `match_node` runner uses the `names` baseline by default. To run its model-based Laya Decider instead (requires `pip install laya`):
+The `match_node` runner uses the `names` baseline by default. To select a model-based Decider, use `--decider`:
 
 ```bash
 python -m evaluation.match_node.run cases --decider laya
+python -m evaluation.match_node.run cases --decider jev
 ```
 
-The `verify_edge` runner uses its Laya Decider by default (requires `pip install laya`).
+`laya` requires `pip install laya`. `jev` uses the JEV API and requires `JEV_API_KEY` to be set in the environment.
+
+The `verify_edge` runner accepts Laya and JEV Deciders (not the `match_node`-only `names` baseline) and uses Laya by default. Its
+command syntax is:
+
+```bash
+python -m evaluation.verify_edge.run [dataset] [--decider NAME] [--threshold T] [-v]
+```
+
+The dataset is `cases` by default, or `hard_cases`. `NAME` may be `laya`, `jev`, `laya/<subfolder>` or `laya:<folder>`.
+
+For example:
+
+```bash
+python -m evaluation.verify_edge.run cases --decider laya
+python -m evaluation.verify_edge.run cases --decider jev
+python -m evaluation.verify_edge.run hard_cases --decider jev --threshold 0.4 -v
+```
+
+For the Formalizer-facing `verify_edge` call, the arguments have this shape:
+
+```python
+{
+    "text": "...",
+    "src": {"id": "...", "mentions": ["..."]},
+    "relation": "<ontology relation id>",
+    "dst": {"id": "...", "mentions": ["..."]}
+}
+```
+
+The Formalizer adds the relation definition before passing the question to the Decider. The Decider predicts whether the relation is
+stated between the two nodes; `--threshold` sets the score cutoff (0.5 by default).
 
 The Formalizer runner uses the GLiNER2 model for the nodes and the Laya model for the edges (requires `pip install laya`). The project
 dependencies must be installed, and the models may be downloaded when first used.
