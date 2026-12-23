@@ -24,7 +24,9 @@ QUESTIONS = {'extract_nodes': 'nodes', 'match_node': 'matcher', 'verify_edge': '
 ANSWERS = {
 	'extract_nodes': [{'mention': 'Ada', 'type': 'person', 'confidence': 0.9}],
 	'match_node': {'score': 0.8, 'same': True},
-	'verify_edge': {'score': 0.9, 'stated': True}
+	'verify_edge': {'score': 0.9, 'stated': True},
+	'describe_node': 'A teacher who teaches geography.',
+	'update_description': 'A geography teacher at Riverside School.'
 }
 
 
@@ -92,6 +94,20 @@ def _ready_formalizer(questions = None, ontology = None, logger = None):
 	formalizer.pilot(FormalizerState.READY.value)
 	assert formalizer.meta['state'] == FormalizerState.READY.value
 	return formalizer, deciders
+
+
+def _ready_description_formalizer(question, max_description_length = None):
+	"""Return a ready Formalizer with one configured description question."""
+	conf = {question: 'writer'}
+	if max_description_length is not None:
+		conf['max_description_length'] = max_description_length
+
+	decider = StubDecider('writer', question.upper(), ANSWERS[question])
+	formalizer = _formalizer(conf, _ontology(), [decider])
+	formalizer.pilot(FormalizerState.READY.value)
+	assert formalizer.meta['state'] == FormalizerState.READY.value
+
+	return formalizer, decider
 
 
 def _errors(logger):
@@ -251,6 +267,61 @@ def test_direct_calls_translate_nodes_and_match_questions():
 			'node': known, 'context': context
 		}
 	}
+
+
+def test_describe_node_translates_type_definition():
+	"""describe_node sends the mention, ontology definition, paragraph, context and configured length."""
+	formalizer, decider = _ready_description_formalizer('describe_node', max_description_length = 250)
+	context = [{'source': 'article'}]
+	arguments = {
+		'mention': 'Ada',
+		'type': 'person|teacher',
+		'text': 'Ada teaches geography.',
+		'context': context
+	}
+
+	assert formalizer.describe_node(arguments) == ANSWERS['describe_node']
+	assert decider.requests[-1] == {
+		'name': 'describe_node_writer',
+		'arguments': {
+			'mention': 'Ada',
+			'type': {'id': 'person|teacher', 'definition': 'A teacher.'},
+			'text': 'Ada teaches geography.',
+			'max_description_length': 250,
+			'context': context
+		}
+	}
+
+
+def test_update_description_translates_type_definition():
+	"""update_description sends the current description and defaults to a maximum of 500 characters."""
+	formalizer, decider = _ready_description_formalizer('update_description')
+	arguments = {
+		'description': 'Ada is a teacher.',
+		'mention': 'Ada',
+		'type': 'person|teacher',
+		'text': 'Ada teaches geography.'
+	}
+
+	assert formalizer.update_description(arguments) == ANSWERS['update_description']
+	assert decider.requests[-1] == {
+		'name': 'update_description_writer',
+		'arguments': {
+			'description': 'Ada is a teacher.',
+			'mention': 'Ada',
+			'type': {'id': 'person|teacher', 'definition': 'A teacher.'},
+			'text': 'Ada teaches geography.',
+			'max_description_length': 500
+		}
+	}
+
+
+def test_description_capabilities_follow_configuration():
+	"""The Formalizer exposes only description questions with configured Deciders."""
+	formalizer, _ = _ready_description_formalizer('describe_node')
+	capabilities = formalizer.meta['capabilities']
+
+	assert [item['function']['name'] for item in capabilities] == ['describe_node_sample']
 
 
 def test_selected_types_preserve_requested_order():

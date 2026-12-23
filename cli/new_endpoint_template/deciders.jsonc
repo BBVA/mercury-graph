@@ -64,6 +64,32 @@
 	// 	},
 	// 	"tools": []
 	// },
+	// DescribeNodeLitellm writes an initial node description. Use a model name supported by LiteLLM and configure the provider key in the
+	// environment. For Anthropic, use "anthropic/<model-id>" and set ANTHROPIC_API_KEY. For local Ollama, use
+	// "ollama_chat/<model-name>"; set "completion.api_base" if Ollama does not use its default address.
+	// "DescribeNodeLitellm": {
+	// 	"name": "DescribeNodeLitellm",
+	// 	"class_name": "DescribeNodeLitellmDecider",
+	// 	"path": null,
+	// 	"extra_args": {
+	// 		"description": "Writes a node description from a mention and its paragraph.",
+	// 		"model": "anthropic/<model-id>",
+	// 		"completion": {}
+	// 	},
+	// 	"tools": []
+	// },
+	// UpdateDescriptionLitellm revises a node description with facts from another paragraph. It uses its own configured model.
+	// "UpdateDescriptionLitellm": {
+	// 	"name": "UpdateDescriptionLitellm",
+	// 	"class_name": "UpdateDescriptionLitellmDecider",
+	// 	"path": null,
+	// 	"extra_args": {
+	// 		"description": "Updates a node description from its current description and a new paragraph.",
+	// 		"model": "anthropic/<model-id>",
+	// 		"completion": {}
+	// 	},
+	// 	"tools": []
+	// },
 	// VerifyEdgeLaya answers verify_edge (whether a text states an edge) with a local Laya model, and with it the Formalizer answers
 	// extract_edges. Laya is not installed with mercury-graph and requires Python 3.10 or later: to use it, run `pip install laya`,
 	// uncomment this Decider and set it as "verify_edge" of the Formalizer (in formalizers.jsonc).

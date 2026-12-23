@@ -3,7 +3,7 @@ import importlib, json, os, pickle, re
 from enum import Enum
 
 from .agent import Agent
-from .agentic import Agentic, AgenticRunException, AgenticRunInvalidRequest, AgenticRunInvalidState, AgenticRunFailed
+from .agentic import Agentic, AgenticRunException, AgenticRunInvalidState
 from .agentic_graph import AgenticGraph
 from .evidence_graph import EvidenceGraph
 from .formalizer import Formalizer
@@ -631,6 +631,16 @@ class Endpoint(Agentic):
 
 				return MatchNodeLayaDecider
 
+			if class_name == 'DescribeNodeLitellmDecider':
+				from .deciders import DescribeNodeLitellmDecider
+
+				return DescribeNodeLitellmDecider
+
+			if class_name == 'UpdateDescriptionLitellmDecider':
+				from .deciders import UpdateDescriptionLitellmDecider
+
+				return UpdateDescriptionLitellmDecider
+
 			if class_name == 'VerifyEdgeLayaDecider':
 				from .deciders import VerifyEdgeLayaDecider
 
@@ -672,7 +682,6 @@ class Endpoint(Agentic):
 
 				name = agentic_def['name']
 				extra_args = agentic_def.get('extra_args', {})
-				tools = agentic_def.get('tools', [])
 
 				agentic_class = section_classes[section]
 

@@ -540,7 +540,10 @@ def test_endpoint_load_objects(tmp_path, monkeypatch):
 	conf['ontologies'] = {'ontology': {'name': 'ontology', 'extra_args': {}}}
 	conf['evidence_graphs'] = {'graph': {'name': 'graph', 'extra_args': {}}}
 	conf['agents'] = {'agent': {'name': 'agent', 'extra_args': {}}}
-	decider_classes = ('XNodesGl2Decider', 'MatchNodeJevDecider', 'MatchNodeLayaDecider', 'VerifyEdgeLayaDecider', 'VerifyEdgeJevDecider')
+	decider_classes = (
+		'XNodesGl2Decider', 'MatchNodeJevDecider', 'MatchNodeLayaDecider', 'VerifyEdgeLayaDecider', 'VerifyEdgeJevDecider',
+		'DescribeNodeLitellmDecider', 'UpdateDescriptionLitellmDecider'
+	)
 	for class_name in decider_classes:
 		monkeypatch.setattr(deciders_module, class_name, Mock)
 	conf['deciders'] = {

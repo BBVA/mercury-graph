@@ -50,8 +50,10 @@ class Formalizer(Agentic):
 
 	- "description" (optional): exposed in the metadata of the Formalizer. It can be a string or a list of strings.
 	- "ontology" (mandatory): the name of the [`AgenticGraph`][mercury.graph.evidence.AgenticGraph] it uses as its ontology.
-	- "extract_nodes", "match_node" and "verify_edge": the name of the Decider that answers each question. A question that is missing
-	or null is not offered. `extract_edges` has no key: it is offered with `verify_edge`, whose Decider answers its questions.
+	- "extract_nodes", "match_node", "verify_edge", "describe_node" and "update_description": the name of the Decider that answers
+	each question. A question that is missing or null is not offered. `extract_edges` is offered with `verify_edge`, whose Decider answers
+	its questions.
+	- "max_description_length" (optional): the maximum description length in characters (500 by default).
 
 	The ontology and the Deciders must also be in its "tools", so that the Endpoint provides them with `add_tool()`.
 
@@ -76,11 +78,12 @@ class Formalizer(Agentic):
 	| `match_node` | `mention` (no `definition`), `node` and optionally `context` | `mention` with `definition`, `node` and `context` |
 	| `verify_edge` | `text`, `src`, `relation` (an id), `dst` and optionally `context` | `text`, `src`, `relation` with `definition`, `dst` and `context` |
 	| `extract_edges` | `text`, `nodes`, optionally `relations` (ids) and `context` | one `verify_edge` for each pair of nodes and possible relation |
+	| `describe_node` | `mention`, `type` (an id), `text` and optionally `context` | `mention`, `type` with its definition, `text`, maximum length and `context` |
+	| `update_description` | `description`, `mention`, `type` (an id), `text` and optionally `context` | `description`, `mention`, `type` with its definition, `text`, maximum length and `context` |
 
-	The `ontology` of the Decider of `extract_nodes` holds the types asked for, with their definitions, the `mention` of `match_node`
-	gets the `definition` of its type, and the `relation` of `verify_edge` gets its `definition`. `types` and `relations` restrict the
-	question to some ids of the ontology; by default, all of them are used. The answers are those of the Decider, except for
-	`extract_edges`, which the Formalizer builds from the answers to `verify_edge`:
+	The ontology definitions are added to the relevant questions: types for `extract_nodes`, mention type for `match_node` and `describe_node`,
+	and the relation for `verify_edge`. `types` and `relations` restrict the question to some ids of the ontology; by default, all of them
+	are used. The answers are those of the Decider, except for `extract_edges`, which the Formalizer builds by asking `verify_edge`:
 
 	1. The nodes are grouped by id, with all their mentions in order (e.g., "Ada" and "She" are one node).
 	2. Every ordered pair of different ids is considered, in the order of the nodes.
@@ -91,7 +94,8 @@ class Formalizer(Agentic):
 	5. Every stated relation is an edge, with the score as its confidence. The arguments are validated, including the required fields of the objects
 	they contain and the ids of the nodes of `extract_edges` and `verify_edge` (a type of the ontology, "|" and a name). The `mentions` of
 	the ends of `verify_edge` must be a list of at least one text, and their types must be those of its relation or descendants of them.
-	If anything is wrong, every problem is logged and the answer is None.
+	`describe_node` and `update_description` receive the type definition and the shared maximum description length. If anything is wrong,
+	every problem is logged and the answer is None.
 
 	## Types and concepts
 
@@ -113,7 +117,7 @@ class Formalizer(Agentic):
 		logger (list): an optional logger to use for logging events. It must provide an `append()` method to add new events.
 	"""
 
-	QUESTION_KEYS = ['extract_nodes', 'match_node', 'verify_edge']	# The keys of the configuration, in the order of Question.
+	QUESTION_KEYS = ['extract_nodes', 'match_node', 'verify_edge', 'describe_node', 'update_description']	# The keys of the configuration, in the order of Question.
 
 	ARGUMENT_TYPES = {'string': str, 'array': list, 'object': dict, 'number': (int, float)}	# The Python type of every JSON type.
 
@@ -176,6 +180,70 @@ class Formalizer(Agentic):
 				'returns': {
 					'type': 'object',
 					'description': '"score" (0..1), how likely the mention is the known instance, and "same", whether it is.'
+				}
+			}
+		},
+		'describe_node': {
+			'type': 'function',
+			'function': {
+				'name': 'describe_node_%s',
+				'description': 'Write a description of a node from a mention and the text that mentions it.',
+				'parameters': {
+					'type': 'object',
+					'properties': {
+						'mention': {
+							'type': 'string',
+							'description': 'The mention of the node as it appears in the text.'
+						},
+						'type': {
+							'type': 'string',
+							'description': 'The id of a type of the ontology (e.g., "person|teacher").'
+						},
+						'text': {
+							'type': 'string',
+							'description': 'The paragraph that mentions the node.'
+						},
+						'context': CONTEXT_PARAMETER
+					},
+					'required': ['mention', 'type', 'text']
+				},
+				'returns': {
+					'type': 'string',
+					'description': 'A concise description of the node, based only on facts in the text.'
+				}
+			}
+		},
+		'update_description': {
+			'type': 'function',
+			'function': {
+				'name': 'update_description_%s',
+				'description': 'Update a node description with facts from a new paragraph.',
+				'parameters': {
+					'type': 'object',
+					'properties': {
+						'description': {
+							'type': 'string',
+							'description': 'The current description of the node.'
+						},
+						'mention': {
+							'type': 'string',
+							'description': 'The mention of the node as it appears in the text.'
+						},
+						'type': {
+							'type': 'string',
+							'description': 'The id of a type of the ontology (e.g., "person|teacher").'
+						},
+						'text': {
+							'type': 'string',
+							'description': 'The new paragraph that mentions the node.'
+						},
+						'context': CONTEXT_PARAMETER
+					},
+					'required': ['description', 'mention', 'type', 'text']
+				},
+				'returns': {
+					'type': 'string',
+					'description': 'The updated node description, based only on facts in the current description and the new text.'
 				}
 			}
 		},
@@ -269,6 +337,7 @@ class Formalizer(Agentic):
 
 		self.conf = extra_args
 		self.name = schema
+		self._max_description_length = self.conf.get('max_description_length', 500)
 
 		self._ontology = None
 		self._deciders = {}			# {question key: Decider} of the questions configured, once piloted.
@@ -384,6 +453,36 @@ class Formalizer(Agentic):
 		"""
 
 		result = self._answer('match_node', arguments)
+
+		return result
+
+
+	def describe_node(self, arguments):
+		""" Answers `describe_node`: a description of a node based on its mention and the text that mentions it.
+
+		Args:
+			arguments (dict): 'mention' (str), 'type' (an id of the ontology), 'text' (str) and optionally 'context' (list).
+
+		Returns:
+			(str): A description of the node, or None if the Formalizer cannot answer (see `_answer()`).
+		"""
+
+		result = self._answer('describe_node', arguments)
+
+		return result
+
+
+	def update_description(self, arguments):
+		""" Answers `update_description`: a revised description based on the current description and a new text.
+
+		Args:
+			arguments (dict): 'description', 'mention', 'type', 'text' and optionally 'context' (list).
+
+		Returns:
+			(str): The updated description, or None if the Formalizer cannot answer (see `_answer()`).
+		"""
+
+		result = self._answer('update_description', arguments)
 
 		return result
 
@@ -601,6 +700,9 @@ class Formalizer(Agentic):
 		if key == 'verify_edge':
 			return self._translate_verify_edge(arguments)
 
+		if key == 'describe_node' or key == 'update_description':
+			return self._translate_description(arguments)
+
 		return self._translate_match_node(arguments)
 
 
@@ -729,6 +831,33 @@ class Formalizer(Agentic):
 		mention['definition'] = self._definition_text(definition)
 
 		question = {'mention': mention, 'node': arguments['node']}
+		self._copy_context(arguments, question)
+
+		return question, []
+
+
+	def _translate_description(self, arguments):
+		""" Returns the arguments of a description question, with the type definition and maximum description length. """
+
+		concept = arguments['type']
+		ntx = self._ontology._graph.networkx
+
+		if concept not in ntx.nodes:
+			problem = 'Type "%s" is not in the ontology.' % concept
+
+			return None, [problem]
+
+		definition = ntx.nodes[concept].get('definition', None)
+		type_data = {'id': concept, 'definition': self._definition_text(definition)}
+		question = {}
+
+		if 'description' in arguments:
+			question['description'] = arguments['description']
+
+		question['mention'] = arguments['mention']
+		question['type'] = type_data
+		question['text'] = arguments['text']
+		question['max_description_length'] = self._max_description_length
 		self._copy_context(arguments, question)
 
 		return question, []
@@ -946,6 +1075,9 @@ class Formalizer(Agentic):
 	def _pilot_deciders(self):
 		""" Finds the Deciders and returns the new state: DECIDER_LOADED_OK or, logging every problem, ERR_DECIDER_INIT. """
 
+		if not self._validate_description_length():
+			return self.states.ERR_DECIDER_INIT.value
+
 		keys = self._configured_questions()
 
 		if len(keys) == 0:
@@ -965,6 +1097,20 @@ class Formalizer(Agentic):
 		self._deciders = deciders
 
 		return self.states.DECIDER_LOADED_OK.value
+
+
+	def _validate_description_length(self):
+		""" Checks the configured maximum description length and logs a problem if it is not a positive integer. """
+
+		length = self._max_description_length
+		is_integer = isinstance(length, int) and not isinstance(length, bool)
+		is_valid = is_integer and length >= 1
+
+		if not is_valid:
+			self.log_error('Formalizer %s: "max_description_length" must be an integer of at least 1, not %r.' % (self.id, length))
+			return False
+
+		return True
 
 
 	def _find_decider(self, key):

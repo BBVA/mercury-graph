@@ -759,6 +759,43 @@ def _graph_with_nodes(**settings):
 	return graph
 
 
+def test_evidence_graph_keeps_a_non_editable_node_description():
+	"""A non-editable description is returned unchanged without asking the Formalizer."""
+	graph = _graph_with_nodes()
+	formalizer = Mock()
+	graph._formalizer = formalizer
+	node = graph._graph.networkx.nodes['person|Ana']
+	node['status'] = NodeStatus.NON_EDITABLE.value
+	before = copy.deepcopy(node)
+
+	description = graph._update_node_description('person|Ana', 'Ana García', 'Ana leads a research team.')
+
+	assert description == 'Ana leads Helios.'
+	formalizer.update_description.assert_not_called()
+	assert node == before
+
+
+def test_evidence_graph_updates_an_editable_node_description():
+	"""An editable node asks the Formalizer with its current description, type, mention and paragraph."""
+	graph = _graph_with_nodes()
+	formalizer = Mock()
+	formalizer.update_description.return_value = 'Ana leads Helios and a research team.'
+	graph._formalizer = formalizer
+	node = graph._graph.networkx.nodes['person|Ana']
+	before = copy.deepcopy(node)
+
+	description = graph._update_node_description('person|Ana', 'Ana García', 'Ana leads a research team.')
+
+	assert description == 'Ana leads Helios and a research team.'
+	formalizer.update_description.assert_called_once_with({
+		'description': 'Ana leads Helios.',
+		'mention': 'Ana García',
+		'type': 'person',
+		'text': 'Ana leads a research team.'
+	})
+	assert node == before
+
+
 def test_evidence_graph_creates_an_edge():
 	"""A new edge has its relation and its evidence, and its key is built from src, relation and dst."""
 	graph = _graph_with_nodes()

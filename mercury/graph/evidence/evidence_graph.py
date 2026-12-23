@@ -525,6 +525,29 @@ class EvidenceGraph(Agentic):
 		return 'Test at %s was read.' % id
 
 
+	def _update_node_description(self, id, mention, text):
+		""" Returns the description for an existing node after reading a new mention and paragraph.
+
+		A node with a non-editable description keeps its current description. Other nodes ask the Formalizer to update the description
+		using the node's type, current description, new mention and paragraph. This method does not change the graph.
+		"""
+
+		node = self._graph.networkx.nodes[id]
+		if node['status'] == NodeStatus.NON_EDITABLE.value:
+			return node['description']
+
+		type_id = AgenticGraph.parent_of(id)
+		arguments = {
+			'description': node['description'],
+			'mention': mention,
+			'type': type_id,
+			'text': text
+		}
+		updated_description = self._formalizer.update_description(arguments)
+
+		return updated_description
+
+
 	@staticmethod
 	def build_evidence(source_id, source_confidence_score, model_confidence_score):
 		""" Returns one item of evidence: where a node or an edge was read and how much it is trusted.
